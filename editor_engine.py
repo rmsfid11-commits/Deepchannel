@@ -104,7 +104,7 @@ def normalized_review_issues(issues):
             else:
                 normalized.append({"severity":severity,"detail":detail.strip()})
         elif isinstance(issue,str) and issue.strip():
-            match=re.match(r"^\\s*(critical|caution|editorial)\\s*:\\s*(.+)$",issue,re.I|re.S)
+            match=re.match(r"^\s*(critical|caution|editorial)\s*:\s*(.+)$",issue,re.I|re.S)
             normalized.append({"severity":match.group(1).lower() if match else "critical",
                                "detail":match.group(2).strip() if match else issue.strip()})
         else:
