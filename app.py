@@ -340,12 +340,13 @@ def editor_memory_status():
 def editor_memory_run():
     if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
     p=request.get_json(silent=True)
-    if not isinstance(p,dict) or p.get('action') not in ('backfill','merge'):return jsonify(error='Invalid action'),400
+    if not isinstance(p,dict) or p.get('action') not in ('backfill','merge','review'):return jsonify(error='Invalid action'),400
     try:
         with library_db() as db:
             editor_engine.init(db)
             editor_engine.editor_memory.backfill(db)
             count=db.execute("SELECT count(*) FROM editorial_memory").fetchone()[0]
         if p['action']=='backfill':return jsonify(count=count)
+        if p['action']=='review':return jsonify(editor_engine.editor_memory.review_merge(library_db,editor_engine.chat))
         return jsonify(editor_engine.editor_memory.semantic_merge(library_db,editor_engine.chat))
     except Exception as e:return jsonify(error=type(e).__name__),502
