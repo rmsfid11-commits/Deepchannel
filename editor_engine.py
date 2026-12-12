@@ -182,11 +182,27 @@ def validate_claude_review(review,refs):
     return evidence_valid and review.get("supported") is True and review.get("on_topic") is True and min(scores.values())>=3
 
 def run(connect,publish=False):
+    """Hold a dedicated PostgreSQL session lock for the entire paid research cycle."""
+    with connect() as owner:
+        acquired=owner.execute("SELECT pg_try_advisory_lock(812736)").fetchone()[0]
+        owner.commit()
+        if not acquired:
+            raise RuntimeError("Engine busy")
+        try:
+            return _run_locked(connect,publish)
+        finally:
+            try:
+                owner.execute("SELECT pg_advisory_unlock(812736)")
+                owner.commit()
+            except Exception:
+                logging.exception("Research session lock release failed")
+
+def _run_locked(connect,publish=False):
     if not os.getenv("OPENAI_API_KEY"): raise RuntimeError("API key missing")
     with connect() as db:
         init(db)
-        if not db.execute("SELECT pg_try_advisory_xact_lock(812736)").fetchone()[0]: raise RuntimeError("Engine busy")
-        if db.execute("SELECT 1 FROM editorial_cycles WHERE status='running' AND created>now()-interval '4 minutes'").fetchone(): raise RuntimeError("Engine busy")
+        # Only the lock owner may mark abandoned cycles interrupted.
+        # Never expire an active cycle merely because it has run longer than four minutes.
         db.execute("UPDATE editorial_cycles SET status='interrupted' WHERE status='running'")
         n=db.execute("SELECT count(*) FROM editorial_cycles").fetchone()[0]
         cat,query=TOPICS[n%len(TOPICS)]
