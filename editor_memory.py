@@ -18,6 +18,8 @@ def merge_init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS editorial_merge_checks (
       memory_id text PRIMARY KEY REFERENCES editorial_memory(id),
       checked_at timestamptz NOT NULL DEFAULT now())""")
+    if not db.execute("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='editorial_memory_merges' AND column_name='parent_id'").fetchone():
+        db.execute("ALTER TABLE editorial_memory_merges ADD COLUMN IF NOT EXISTS parent_id text")
     if not db.execute("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='editorial_memory_merges' AND column_name='review'").fetchone():
         db.execute("ALTER TABLE editorial_memory_merges ADD COLUMN IF NOT EXISTS review jsonb")
 
@@ -102,6 +104,13 @@ def semantic_merge(connect, chat, limit=12):
         if rows:
             anchor=rows[0]
             rows=[anchor]+sorted(rows[1:],key=lambda row:(row[2]==anchor[2],similarity(anchor[1],row[1])),reverse=True)[:limit-1]
+        parents={}
+        if rows:
+            anchor=rows[0]
+            options=db.execute("SELECT id,lesson,scope,members FROM editorial_memory_merges WHERE state='verified' AND scope IN (%s,'common')",(anchor[2],)).fetchall()
+            for pid,lesson,scope,members in sorted(options,key=lambda x:similarity(anchor[1],x[1]),reverse=True)[:3]:
+                parents[pid]=members
+                rows.append((pid,lesson,scope))
     if len(rows)<2:return {"merged":0,"examined":len(rows)}
     items={i:{"lesson":s,"scope":c} for i,s,c in rows}
     schema={"type":"object","additionalProperties":False,"properties":{"groups":{"type":"array","items":{"type":"object","additionalProperties":False,"properties":{"members":{"type":"array","items":{"type":"string","enum":list(items)}},"lesson":{"type":"string"},"scope":{"type":"string","enum":sorted({v["scope"] for v in items.values()}|{"common"})}},"required":["members","lesson","scope"]}}},"required":["groups"]}
@@ -127,13 +136,20 @@ def semantic_merge(connect, chat, limit=12):
         db.execute("SELECT pg_advisory_xact_lock(812738)")
         inserted=0
         for ids,lesson,scope in valid:
-            if db.execute("SELECT 1 FROM editorial_memory_merges WHERE state IN ('candidate','verified') AND members ?| %s::text[] LIMIT 1",(ids,)).fetchone():continue
+            parent_ids=[i for i in ids if i in parents]
+            if len(parent_ids)>1:continue
+            parent=parent_ids[0] if parent_ids else None
+            ids=sorted(set(i for i in ids if i not in parents)|set(parents.get(parent,[])))
+            if parent:
+                if not db.execute("SELECT 1 FROM editorial_memory_merges WHERE id=%s AND state='verified' AND members=%s",(parent,Jsonb(parents[parent]))).fetchone():continue
+            if db.execute("SELECT 1 FROM editorial_memory_merges WHERE state IN ('candidate','verified') AND members ?| %s::text[] AND id IS DISTINCT FROM %s LIMIT 1",(ids,parent)).fetchone():continue
             if db.execute("SELECT 1 FROM editorial_memory_merges WHERE state='rejected' AND members @> %s AND members <@ %s LIMIT 1",(Jsonb(ids),Jsonb(ids))).fetchone():continue
             key=hashlib.sha256(("merge:"+":".join(ids)).encode()).hexdigest()
-            inserted+=db.execute("""INSERT INTO editorial_memory_merges(id,lesson,scope,members,usage)
-              VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-              (key,lesson,scope,Jsonb(ids),Jsonb(usage))).rowcount
+            inserted+=db.execute("""INSERT INTO editorial_memory_merges(id,lesson,scope,members,usage,parent_id)
+              VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+              (key,lesson,scope,Jsonb(ids),Jsonb(usage),parent)).rowcount
         for mid,_,_ in rows:
+            if mid in parents:continue
             db.execute("INSERT INTO editorial_merge_checks(memory_id) VALUES (%s) ON CONFLICT(memory_id) DO UPDATE SET checked_at=now()",(mid,))
     return {"merged":inserted,"examined":len(rows),"examined_ids":list(items),"usage":usage,"state":"candidate","skipped_invalid_groups":skipped}
 
@@ -142,9 +158,9 @@ def review_merge(connect, chat):
     import os
     with connect() as db:
         merge_init(db)
-        row=db.execute("SELECT id,lesson,scope,members FROM editorial_memory_merges WHERE state='candidate' ORDER BY created,id LIMIT 1").fetchone()
+        row=db.execute("SELECT id,lesson,scope,members,parent_id FROM editorial_memory_merges WHERE state='candidate' ORDER BY created,id LIMIT 1").fetchone()
         if not row:return {"done":True}
-        key,lesson,scope,members=row
+        key,lesson,scope,members,parent=row
         originals=db.execute("SELECT id,lesson,scope FROM editorial_memory WHERE id=ANY(%s)",(members,)).fetchall()
     if len(originals)!=len(members):raise RuntimeError("Missing original lessons")
     schema={"type":"object","additionalProperties":False,"properties":{"approved":{"type":"boolean"},"kind":{"type":"string","enum":["duplicate","complementary","invalid"]},"reason":{"type":"string"}},"required":["approved","kind","reason"]}
@@ -153,5 +169,11 @@ def review_merge(connect, chat):
     if type(verdict.get("approved")) is not bool or verdict.get("kind") not in ("duplicate","complementary","invalid") or not isinstance(verdict.get("reason"),str):raise RuntimeError("Invalid review")
     state="verified" if verdict["approved"] and verdict["kind"]!="invalid" else "rejected"
     with connect() as db:
+        db.execute("SELECT pg_advisory_xact_lock(812738)")
+        if parent and state=="verified":
+            if not db.execute("SELECT 1 FROM editorial_memory_merges WHERE id=%s AND state='verified'",(parent,)).fetchone():
+                state="rejected"
         changed=db.execute("UPDATE editorial_memory_merges SET state=%s,review=%s WHERE id=%s AND state='candidate' RETURNING id",(state,Jsonb({"verdict":verdict,"usage":usage,"model":model}),key)).fetchone()
+        if changed and parent and state=="verified":
+            db.execute("UPDATE editorial_memory_merges SET state='superseded' WHERE id=%s AND state='verified'",(parent,))
     return {"id":key,"state":state,"review":verdict,"usage":usage,"saved":bool(changed)}
