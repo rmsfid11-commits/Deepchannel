@@ -81,3 +81,30 @@ def library():
     except Exception:
         app.logger.warning('Library database unavailable')
         return jsonify(error='데이터베이스 연결 실패'),503
+
+# Editorial archive, separate from personal notes.
+@app.route('/editions',methods=['GET','POST'])
+def editions():
+    try:
+        with library_db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS lifeos_editions (day date PRIMARY KEY, articles jsonb NOT NULL)")
+            if request.method=='GET':
+                return jsonify(editions=[{'day':str(day),'articles':articles} for day,articles in db.execute("SELECT day,articles FROM lifeos_editions ORDER BY day DESC LIMIT 30").fetchall()])
+            if request.headers.get('Origin') and request.headers['Origin']!='https://deepchannel.onrender.com':
+                return jsonify(error='Origin rejected'),403
+            p=request.get_json(silent=True)
+            if not isinstance(p,dict):return jsonify(error='Invalid payload'),400
+            day=p.get('day'); articles=p.get('articles')
+            try: datetime.strptime(day,'%Y-%m-%d')
+            except (ValueError,TypeError):return jsonify(error='날짜 오류'),400
+            if not isinstance(articles,list) or not 1<=len(articles)<=7:return jsonify(error='기사 1~7개 필요'),400
+            cats=('자아·정체성','사고·인지','행동·실행','경제·투자','지식·학습','철학·인생','인간관계','감정·내면','시간·생산성','건강·생활','사업·수익 파이프라인','기술·혁신')
+            for a in articles:
+                if not isinstance(a,dict) or not all(isinstance(a.get(k),str) and 0<len(a[k])<=12000 for k in ('title','cat','summary','body','source')) or a['cat'] not in cats or not re.match(r'^https?://',a['source'],re.I):
+                    return jsonify(error='기사 필드 또는 출처 오류'),400
+            result=db.execute("INSERT INTO lifeos_editions(day,articles) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING day",(day,Jsonb(articles))).fetchone()
+            if not result:return jsonify(error='이미 발행된 날짜입니다.'),409
+            return jsonify(ok=True)
+    except Exception:
+        app.logger.warning('Edition storage unavailable')
+        return jsonify(error='신문 저장소 연결 실패'),503
