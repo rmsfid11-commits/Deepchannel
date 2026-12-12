@@ -55,7 +55,7 @@ def tick(connect):
             jid,total,done,failed,attempts=row
             db.execute("UPDATE editor_jobs SET state='running',updated=now() WHERE id=%s",(jid,))
         try:
-            result=editor_engine.run(connect,False)
+            result=editor_engine.run(connect,False,job_id=jid)
         except Exception as exc:
             if str(exc)=="Engine busy":
                 with connect() as db:
