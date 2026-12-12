@@ -167,12 +167,11 @@ def editorial_image(day,idx):
             if not edition or idx>=len(edition[0]):return jsonify(error='Article missing'),404
             article=edition[0][idx]
             # One paid attempt globally until the pilot is reviewed; no automatic retries.
-            db.execute("CREATE TABLE IF NOT EXISTS lifeos_image_quota (day date PRIMARY KEY, calls integer NOT NULL)")
-            today=datetime.now(timezone(timedelta(hours=9))).date()
-            if not db.execute("INSERT INTO lifeos_image_quota VALUES (%s,1) ON CONFLICT(day) DO NOTHING RETURNING calls",(today,)).fetchone():return jsonify(error='오늘 이미지 생성 1회 한도 도달'),429
+            db.execute("CREATE TABLE IF NOT EXISTS lifeos_image_article_attempts (day date NOT NULL, idx integer NOT NULL, PRIMARY KEY(day,idx))")
+            if not db.execute("INSERT INTO lifeos_image_article_attempts VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING idx",(day,idx)).fetchone():return jsonify(error='이 기사의 이미지 생성은 이미 요청되었습니다.'),429
             db.commit()
             prompt="Create a realistic conceptual editorial photograph for an independent Korean personal growth magazine. Muted olive and warm beige, natural light, subtle film texture, calm composition, generous negative space. No text, logos, or identifiable real people. Illustrative not documentary. Article topic: "+article['title'][:200]+" / "+article['summary'][:500]
-            payload=json.dumps({'model':'gpt-image-1','prompt':prompt,'size':'1536x1024','quality':'low','n':1}).encode()
+            payload=json.dumps({'model':'gpt-image-2.5-flare','prompt':prompt,'size':'1536x1024','quality':'low','n':1}).encode()
             req=urllib.request.Request('https://api.openai.com/v1/images/generations',data=payload,headers={'Authorization':'Bearer '+os.environ['OPENAI_API_KEY'],'Content-Type':'application/json'})
             try:
                 with urllib.request.urlopen(req,timeout=180) as res: data=base64.b64decode(json.load(res)['data'][0]['b64_json'],validate=True)
