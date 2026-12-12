@@ -308,10 +308,21 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
                 if revision==2:
                     break
                 stage("evidence_revision")
-                revised,revision_usage=chat("너는 과학 기사 교열자다. 독립 검수의 구체적인 오류만 바로잡아라. 국가·연구대상·표본수·수치·인과관계·개입 효과 중 초록에 없는 한정어는 삭제하거나 확인 불가로 명시하라. 핵심 주장의 일부만 근거가 있으면 문장 전체를 근거 범위로 좁혀라. 검증되지 않은 가설은 가설이라고 명시하고, 확인할 수 없는 주장은 삭제하라. 제공된 초록만 활용하고 새로운 논문이나 인용문을 만들어내지 마라. JSON title,summary,body,source를 반환하라.",{"article":article,"sources":refs,"review":independent,"revision":revision+1})
+                revised,revision_usage=chat("너는 과학 기사 교열자다. 독립 검수의 구체적인 오류만 바로잡아라. 국가·연구대상·표본수·수치·인과관계·개입 효과 중 초록에 없는 한정어는 삭제하거나 확인 불가로 명시하라. 핵심 주장의 일부만 근거가 있으면 문장 전체를 근거 범위로 좁혀라. 검증되지 않은 가설은 가설이라고 명시하고, 확인할 수 없는 주장은 삭제하라. 제공된 초록만 활용하고 새로운 논문이나 인용문을 만들어내지 마라. JSON title,summary,body,source를 반환하라. source는 원래 article.source를 정확히 유지하라.",{"article":article,"sources":refs,"review":independent,"revision":revision+1})
                 result["usage"].append(revision_usage)
-                if not all(isinstance(revised.get(k),str) and revised[k].strip() for k in ("title","summary","body","source")) or revised["source"] not in {x["url"] for x in refs}:
-                    raise RuntimeError("Invalid revised article")
+                # Preserve verified article provenance instead of trusting rewritten metadata.
+                allowed_sources={x["url"] for x in refs}
+                if article.get("source") not in allowed_sources:
+                    raise RuntimeError("Invalid original article source")
+                if not isinstance(revised,dict):
+                    raise RuntimeError("Invalid revised article: non-object")
+                invalid_fields=[k for k in ("title","summary","body") if not isinstance(revised.get(k),str) or not revised[k].strip()]
+                if invalid_fields:
+                    logging.error("Revision validation failed cycle=%s fields=%s",cid,invalid_fields)
+                    raise RuntimeError("Invalid revised article fields: "+",".join(invalid_fields))
+                if revised.get("source")!=article["source"]:
+                    logging.warning("Revision source changed/missing; preserving original verified DOI cycle=%s",cid)
+                revised["source"]=article["source"]
                 article={k:revised[k] for k in ("title","summary","body","source")}
                 article["cat"]=cat
                 result["article"]=article
