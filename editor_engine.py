@@ -93,7 +93,7 @@ def claude_review(article,refs,category,query):
       "Return keys scores (object), supported (boolean), on_topic (boolean), "
       "claims (array of objects with claim,type,source,quote), issues (array of strings), "
       "lessons (array of exactly three strings).")
-    payload={"model":model,"max_tokens":2400,"temperature":0,"system":instructions,
+    payload={"model":model,"max_tokens":2400,"system":instructions,
       "messages":[{"role":"user","content":json.dumps({"article":article,"sources":refs,"category":category,"query":query},ensure_ascii=False)}]}
     req=urllib.request.Request("https://api.anthropic.com/v1/messages",
       data=json.dumps(payload).encode(),headers={"x-api-key":os.environ["ANTHROPIC_API_KEY"],
