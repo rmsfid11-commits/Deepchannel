@@ -123,7 +123,7 @@ serverRefresh();setInterval(serverRefresh,10000);
 <section id="benchmarkPanel" style="margin:28px 0;padding:18px;border:1px solid #b6baa8;border-radius:12px">
 <h2>🔬 GPT × Claude 근거 검증 시험장</h2>
 <p>실제 초록 기반 20개 주장(정상 10, 오류 10)을 두 AI가 독립 판정합니다. 총 40회 유료 API 호출이며, 버튼을 눌러야 시작합니다. 연구 기사는 생성하지 않습니다.</p>
-<button id="benchStart">20문항 교차검증 시작</button>
+<button id="benchStart">20문항 교차검증 시작 / 이어서 실행</button>
 <button id="benchStop">다음 문항부터 중단</button>
 <button id="benchRefresh">결과 새로고침</button>
 <progress id="benchProgress" value="0" max="40" style="width:100%"></progress>
@@ -154,7 +154,8 @@ document.getElementById('benchStart').onclick=async()=>{
  benchBusy=true;benchStop=false;
  const start=document.getElementById('benchStart');start.disabled=true;
  try{
-  await benchApi('start');
+  const existing=await benchApi();
+  if(!existing.run||existing.run.state!=='running')await benchApi('start');
   for(let i=0;i<40&&!benchStop;i++){
    const result=await benchApi('step');
    await benchRefresh();
