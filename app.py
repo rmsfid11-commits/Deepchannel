@@ -431,6 +431,8 @@ def editor_jobs():
         payload=request.get_json(silent=True) or {}
         if payload.get('action')=='start':
             return jsonify(id=editor_queue.enqueue(library_db,payload.get('count')))
+        if payload.get('action')=='retry_failed':
+            return jsonify(id=editor_queue.retry_failed(library_db,payload.get('job_id')))
         if payload.get('action')=='recovery_test':
             return jsonify(id=editor_queue.enqueue(library_db,1,recovery_test=True))
         if payload.get('action')=='stop':
