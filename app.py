@@ -404,8 +404,17 @@ def editor_claude_health():
         return jsonify(ok=True,model=data.get('model',model),elapsed_seconds=round(time.monotonic()-started,2),
           output_tokens=data.get('usage',{}).get('output_tokens'))
     except urllib.error.HTTPError as exc:
-        app.logger.warning('Claude health failed: HTTP %s',exc.code)
-        return jsonify(ok=False,http_status=exc.code,error='Claude API rejected request'),502
+        # Anthropic errors are structured. Expose only a bounded, sanitized error type/message.
+        try:
+            detail=json.loads(exc.read(4096).decode('utf-8','replace')).get('error',{})
+            error_type=str(detail.get('type','unknown'))[:80]
+            message=str(detail.get('message',''))[:300]
+            message=re.sub(r'sk-ant-[A-Za-z0-9_-]+','[redacted]',message)
+        except Exception:
+            error_type='unknown'
+            message='No readable API error details'
+        app.logger.warning('Claude health failed: HTTP %s, %s',exc.code,error_type)
+        return jsonify(ok=False,http_status=exc.code,error_type=error_type,message=message),502
     except Exception as exc:
         app.logger.warning('Claude health failed: %s',type(exc).__name__)
         return jsonify(ok=False,error=type(exc).__name__),502
