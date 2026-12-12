@@ -11,7 +11,7 @@ def init(db):
       created timestamptz DEFAULT now(), updated timestamptz DEFAULT now())""")
 
 def enqueue(connect,n):
-    if type(n) is not int or n not in (10,50,100):raise ValueError("Invalid count")
+    if type(n) is not int or n not in (1,10,50,100):raise ValueError("Invalid count")
     with connect() as db:
         init(db)
         db.execute("SELECT pg_advisory_xact_lock(812741)")
