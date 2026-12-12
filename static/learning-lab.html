@@ -194,23 +194,41 @@ benchRefresh().catch(e=>document.getElementById('benchStatus').textContent=e.mes
 
 <section id="qualityPanel" style="margin:28px 0;padding:18px;border:1px solid #b6baa8;border-radius:12px">
 <h2>📊 연구 품질 관제판</h2>
-<p>최근 연구 100건의 검증 상태와 미해결 근거 문제를 조회합니다. 조회는 무료이며 연구를 새로 실행하지 않습니다.</p>
-<button id="qualityRefresh">품질 현황 새로고침</button>
-<p id="qualitySummary" role="status">불러오는 중</p>
-<details><summary>연구별 검증 기록과 문제점</summary><pre id="qualityDetails" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:520px;overflow:auto"></pre></details>
+<p>최근 연구 100건의 검증 상태를 무료로 조회합니다. 유료 AI 호출은 없습니다.</p>
+<button id="qualityRefresh" type="button">품질 현황 새로고침</button>
+<p id="qualitySummary" role="status" aria-live="polite">조회 준비 완료</p>
+<pre id="qualityDetails" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:520px;overflow:auto;background:#fff;padding:14px">조회 버튼을 누르면 결과가 여기에 표시됩니다.</pre>
 </section>
 <script>
-async function qualityRefresh(){
- const r=await fetch('/editor-quality');
- const d=await r.json();
- if(!r.ok)throw Error(d.error||r.status);
- document.getElementById('qualitySummary').textContent='최근 '+d.total+'건 | 완료 '+d.completed+' | 검증 통과 '+d.accepted+' | 검증 미해결 '+d.unresolved+' (기존 연구에는 지표가 없을 수 있음)';
- document.getElementById('qualityDetails').textContent=d.items.map(x=>{
-  const m=x.metrics||{};
-  const issues=(x.unresolved_issues||[]).map(i=>typeof i==='string'?i:(i.severity+': '+i.detail)).join('\n');
-  return '#'+x.id+' '+x.category+' | '+x.status+' | '+x.verification+' | '+(x.passed?'통과':'미통과')+'\n검증 '+(m.review_rounds??'미집계')+'회 · GPT '+(m.openai_calls??'미집계')+'회 · Claude '+(m.claude_calls??'미집계')+'회\n'+(issues||'미해결 근거 문제 기록 없음');
- }).join('\n\n');
-}
-document.getElementById('qualityRefresh').onclick=()=>qualityRefresh().catch(e=>alert(e.message));
-qualityRefresh().catch(e=>document.getElementById('qualitySummary').textContent=e.message);
+(function(){
+ const button=document.getElementById('qualityRefresh');
+ const summary=document.getElementById('qualitySummary');
+ const details=document.getElementById('qualityDetails');
+ async function refreshQuality(){
+  button.disabled=true;
+  summary.textContent='연구 품질 데이터를 불러오는 중...';
+  details.textContent='서버 응답 대기 중';
+  try{
+   const response=await fetch('/editor-quality',{cache:'no-store',credentials:'same-origin'});
+   const body=await response.text();
+   let data;
+   try{data=JSON.parse(body)}catch(e){throw new Error('서버 응답이 JSON이 아닙니다 (HTTP '+response.status+'). 로그인 상태를 확인하세요.')}
+   if(!response.ok)throw new Error(data.error||('HTTP '+response.status));
+   summary.textContent='최근 '+data.total+'건 | 완료 '+data.completed+'건 | 검증 통과 '+data.accepted+'건 | 미해결 '+data.unresolved+'건';
+   const items=Array.isArray(data.items)?data.items:[];
+   details.textContent=items.length?items.map(function(x){
+    const m=x.metrics||{};
+    const issues=(x.unresolved_issues||[]).map(function(v){return typeof v==='string'?v:(v.severity+': '+v.detail)}).join(' / ');
+    return '#'+x.id+' '+x.category+' | '+x.status+' | '+x.verification+' | '+(x.passed?'통과':'미통과')+
+      '\\n검증 '+(m.review_rounds??'미집계')+'회, GPT '+(m.openai_calls??'미집계')+'회, Claude '+(m.claude_calls??'미집계')+'회'+
+      (issues?'\\n미해결: '+issues:'');
+   }).join('\\n\\n'):'조회된 연구가 없습니다.';
+  }catch(e){
+   summary.textContent='조회 실패: '+e.message;
+   details.textContent='오류: '+e.message+'\\n페이지를 새로고침한 뒤 다시 시도하세요.';
+  }finally{button.disabled=false}
+ }
+ button.addEventListener('click',refreshQuality);
+ refreshQuality();
+})();
 </script>
