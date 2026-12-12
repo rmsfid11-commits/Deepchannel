@@ -349,4 +349,7 @@ def editor_memory_run():
         if p['action']=='backfill':return jsonify(count=count)
         if p['action']=='review':return jsonify(editor_engine.editor_memory.review_merge(library_db,editor_engine.chat))
         return jsonify(editor_engine.editor_memory.semantic_merge(library_db,editor_engine.chat))
+    except ValueError as e:
+        allowed={'Invalid batch size','Invalid merge response','Invalid group','Invalid members','Invalid consolidated lesson'}
+        return jsonify(error=str(e) if str(e) in allowed else 'Invalid AI response data'),502
     except Exception as e:return jsonify(error=type(e).__name__),502
