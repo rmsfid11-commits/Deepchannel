@@ -301,3 +301,24 @@ def editor_engine_run():
 def session_role():
     from flask import g
     return jsonify(role=g.lifeos_role)
+
+
+import learning_audit
+@app.get('/learning-audit')
+def learning_audit_status():
+    try:return jsonify(learning_audit.status(library_db))
+    except Exception:return jsonify(error='Benchmark database unavailable'),503
+
+@app.post('/learning-audit')
+def learning_audit_run():
+    if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
+    p=request.get_json(silent=True)
+    if not isinstance(p,dict) or p.get('action') not in ('freeze','run'):return jsonify(error='Invalid action'),400
+    try:
+        if p['action']=='freeze':return jsonify(total=learning_audit.freeze(library_db))
+        return jsonify(learning_audit.run(library_db))
+    except Exception as e:return jsonify(error=type(e).__name__),502
+
+@app.get('/learning-lab')
+def learning_lab():
+    return app.send_static_file('learning-lab.html')
