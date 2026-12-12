@@ -291,7 +291,7 @@ def editor_engine_status():
 
 @app.get('/editor-quality')
 def editor_quality():
-    """Read-only quality dashboard; never triggers paid provider calls."""
+    """Read-only dashboard. Never combine legacy and instrumented acceptance rates."""
     try:
         with library_db() as db:
             editor_engine.init(db)
@@ -299,18 +299,28 @@ def editor_quality():
                 ORDER BY id DESC LIMIT 100""").fetchall()
         items=[]
         for cid,category,status,result in rows:
-            result=result or {}
+            result=result if isinstance(result,dict) else {}
+            metrics=result.get('quality_metrics')
+            instrumented=isinstance(metrics,dict) and 'review_rounds' in metrics
             issues=result.get('unresolved_issues',[])
             items.append(dict(id=cid,category=category,status=status,
+                cohort='instrumented' if instrumented else 'legacy',
                 verification=result.get('verification_status','unknown'),
                 passed=result.get('passed'),published=result.get('published',False),
-                metrics=result.get('quality_metrics',{}),
+                metrics=metrics if instrumented else {},
                 unresolved_issues=issues if isinstance(issues,list) else [],
                 editorial_suggestions=result.get('editorial_suggestions',[])))
-        completed=[x for x in items if x['status']=='completed']
-        return jsonify(total=len(items),completed=len(completed),
-            accepted=sum(x['verification']=='accepted' for x in completed),
-            unresolved=sum(x['verification'] in ('unresolved','reviewer_unavailable') for x in completed),
+        def summarize(group):
+            completed=[x for x in group if x['status']=='completed']
+            reviewed=[x for x in completed if x['verification'] in ('accepted','unresolved','reviewer_unavailable')]
+            accepted=sum(x['verification']=='accepted' and x['passed'] is True for x in reviewed)
+            return dict(total=len(group),completed=len(completed),
+                independently_reviewed=len(reviewed),accepted=accepted,
+                unresolved=sum(x['verification'] in ('unresolved','reviewer_unavailable') for x in reviewed),
+                acceptance_rate=round(accepted/len(reviewed),4) if reviewed else None)
+        return jsonify(total=len(items),cohorts={
+            'instrumented':summarize([x for x in items if x['cohort']=='instrumented']),
+            'legacy':summarize([x for x in items if x['cohort']=='legacy'])},
             items=items)
     except Exception:
         return jsonify(error='Quality metrics unavailable'),503
