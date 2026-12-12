@@ -65,7 +65,7 @@ def advance(t):
         schema={**engine.DRAFT_SCHEMA,'properties':{**engine.DRAFT_SCHEMA['properties'],
                 'source':{'type':'string','enum':[refs[0]['url']]}}}
         d,u=engine.chat(t['prompt'],dict(category=t['cat'],research_query=t['query'],
-            sources=t['brief'],prior_lessons=t['arms'][arm]),schema,model=t['writer'])
+            sources=t['brief'],fact_checks=engine.fact_checks(t['brief']),prior_lessons=t['arms'][arm]),schema,model=t['writer'])
         r['article']=dict(title=d['title'],summary=d['summary'],source=d['source'],
                           cat=t['cat'],body=engine.compose_body(d))
         r['writing']=u
@@ -88,10 +88,10 @@ def register(app,connect):
             if post and request.headers.get('Origin')!='https://deepchannel.onrender.com':
                 return jsonify(error='Origin rejected'),403
             with connect() as db:
-                db.execute('CREATE TABLE IF NOT EXISTS editor_growth_trials(cid integer primary key,data jsonb not null)')
+                db.execute('CREATE TABLE IF NOT EXISTS editor_growth_v2(cid integer primary key,data jsonb not null)')
                 if post and not db.execute('select pg_try_advisory_xact_lock(91352071)').fetchone()[0]:
                     return jsonify(error='비교 실행 중입니다.'),409
-                row=db.execute('select data from editor_growth_trials order by cid desc limit 1').fetchone()
+                row=db.execute('select data from editor_growth_v2 order by cid desc limit 1').fetchone()
                 t=row[0] if row else None
                 last=t if t and t['step']==6 else None
                 if not t or last:
@@ -102,17 +102,20 @@ def register(app,connect):
                     if not t or t['step']>=6 or body.get('cid')!=t['cid'] or body.get('step')!=(-1 if not row or last else t['step']):
                         return jsonify(error='진행 상태가 바뀌었습니다. 새로고침하세요.'),409
                     if not row or last:
-                        db.execute('insert into editor_growth_trials values(%s,%s)',(t['cid'],Jsonb(t)))
+                        db.execute('insert into editor_growth_v2 values(%s,%s)',(t['cid'],Jsonb(t)))
                         db.commit()
                         return jsonify(step=0)
                     advance(t)
-                    db.execute('update editor_growth_trials set data=%s where cid=%s',(Jsonb(t),t['cid']))
+                    db.execute('update editor_growth_v2 set data=%s where cid=%s',(Jsonb(t),t['cid']))
                     return jsonify(step=t['step'])
                 out=growth(db.execute(HISTORY).fetchall())
                 def view(x):
-                    if x:return dict(cid=x['cid'],title=x['refs'][0]['title'],step=-1 if x is t and (not row or last and t is not last) else x['step'],
+                    if x:return dict(cid=x['cid'],title=('기존 · ' if x is not t and x.get('prompt')!=engine.DRAFT_PROMPT else '사실 확인 강화 · ')+x['refs'][0]['title'],step=-1 if x is t and (not row or last and t is not last) else x['step'],
                                      results=x['results'],arms=x['arms'])
-                return jsonify(**out,trial=view(t),previous=view(last) if last is not t else None)
+                old=None
+                if t and db.execute("select to_regclass('public.editor_growth_trials')").fetchone()[0]:
+                    old=db.execute("select data from editor_growth_trials where cid=%s and data->>'step'='6'",(t['cid'],)).fetchone()
+                return jsonify(**out,trial=view(t),previous=view(old[0]) if old else view(last) if last is not t else None)
         except Exception:
             app.logger.exception('growth operation failed')
             return jsonify(error='저장된 진행 상황을 새로고침해 확인하세요. 재시도 시 추가 비용이 발생할 수 있습니다.'),503
