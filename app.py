@@ -403,5 +403,5 @@ def editor_jobs():
     except Exception as exc:
         return jsonify(error=type(exc).__name__),502
 
-if os.getenv('EDITOR_QUEUE_WORKER','0')=='1':
+if os.getenv('EDITOR_QUEUE_WORKER','1')=='1':
     editor_queue.start(library_db)
