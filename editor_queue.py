@@ -9,15 +9,16 @@ def init(db):
       passed integer NOT NULL DEFAULT 0, failed integer NOT NULL DEFAULT 0,
       attempts integer NOT NULL DEFAULT 0, error text,
       created timestamptz DEFAULT now(), updated timestamptz DEFAULT now())""")
+    db.execute("ALTER TABLE editor_jobs ADD COLUMN IF NOT EXISTS recovery_test boolean NOT NULL DEFAULT false")
 
-def enqueue(connect,n):
+def enqueue(connect,n,recovery_test=False):
     if type(n) is not int or n not in (1,10,50,100):raise ValueError("Invalid count")
     with connect() as db:
         init(db)
         db.execute("SELECT pg_advisory_xact_lock(812741)")
         if db.execute("SELECT 1 FROM editor_jobs WHERE state IN ('queued','running')").fetchone():
             raise ValueError("Job already active")
-        return db.execute("INSERT INTO editor_jobs(total) VALUES (%s) RETURNING id",(n,)).fetchone()[0]
+        return db.execute("INSERT INTO editor_jobs(total,recovery_test) VALUES (%s,%s) RETURNING id",(n,bool(recovery_test))).fetchone()[0]
 
 def status(connect):
     with connect() as db:
@@ -50,12 +51,12 @@ def tick(connect):
         owner.commit()
         with connect() as db:
             init(db)
-            row=db.execute("SELECT id,total,completed,failed,attempts FROM editor_jobs WHERE state IN ('queued','running') ORDER BY id LIMIT 1 FOR UPDATE").fetchone()
+            row=db.execute("SELECT id,total,completed,failed,attempts,recovery_test FROM editor_jobs WHERE state IN ('queued','running') ORDER BY id LIMIT 1 FOR UPDATE").fetchone()
             if not row:return False
-            jid,total,done,failed,attempts=row
+            jid,total,done,failed,attempts,recovery_test=row
             db.execute("UPDATE editor_jobs SET state='running',updated=now() WHERE id=%s",(jid,))
         try:
-            result=editor_engine.run(connect,False,job_id=jid)
+            result=editor_engine.run(connect,False,job_id=jid,inject_failure=recovery_test)
         except Exception as exc:
             if str(exc)=="Engine busy":
                 with connect() as db:
