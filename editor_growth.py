@@ -73,7 +73,7 @@ def advance(t):
         if t['judge']!=os.getenv('ANTHROPIC_REVIEW_MODEL','claude-sonnet-5-5'):
             raise ValueError('judge changed')
         v,u,model=engine.claude_review(r['article'],refs,t['cat'],t['query'])
-        engine.track_findings(v,r['article'],refs,[],0)
+        r['audit']=engine.track_findings(v,r['article'],refs,[],0)
         valid=engine.validate_claude_review(v,refs)
         r.update(review=v,judging=u,model=model,scores=v.get('scores',{}),
                  passed=valid and v.get('supported') is True and v.get('on_topic') is True
@@ -81,6 +81,17 @@ def advance(t):
     t['step']+=1
 
 def register(app,connect):
+    @app.route('/learning-panel',methods=['GET','POST'])
+    def learning_panel():
+        if request.method=='POST' and request.headers.get('Origin')!='https://deepchannel.onrender.com':
+            return jsonify(error='Origin rejected'),403
+        try:
+            with connect() as db:
+                return panel(db,request.get_json() if request.method=='POST' else None)
+        except Exception:
+            app.logger.exception('panel failed')
+            return jsonify(error='진행 상태를 새로고침하세요. 재시도 시 추가 비용이 발생할 수 있습니다.'),503
+
     @app.route('/learning-growth',methods=['GET','POST'])
     def learning_growth():
         try:
@@ -119,3 +130,57 @@ def register(app,connect):
         except Exception:
             app.logger.exception('growth operation failed')
             return jsonify(error='저장된 진행 상황을 새로고침해 확인하세요. 재시도 시 추가 비용이 발생할 수 있습니다.'),503
+
+PAPERS="""select id,category,result->>'query',result->'sources',result->'evidence_brief'
+from editorial_cycles where status='completed' and result ? 'review_model'
+and jsonb_array_length(result->'sources')=1 and result->'sources'->0->>'evidence_scope'='full_text'
+and result ? 'evidence_brief' and id<306 order by id desc limit 25"""
+POOL="""select m.id,m.lesson,m.scope,m.state from editorial_memory m
+join editorial_cycles c on c.id=(m.evidence->>0)::int
+where m.scope=%s and c.id<%s and c.status='completed' and c.result->>'passed'='true'
+and jsonb_array_length(m.evidence)=1 and m.state in ('candidate','verified')
+and not exists(select from jsonb_array_elements(c.result->'sources') s where lower(s->>'url')=lower(%s))
+order by c.id,m.id"""
+
+def make_panel(db):
+    trials=[]
+    seen=set()
+    for cid,cat,query,refs,brief in db.execute(PAPERS):
+        url=refs[0]['url'].lower()
+        if url in seen:continue
+        pool=db.execute(POOL,(cat,cid,url)).fetchall()
+        lessons=list(dict.fromkeys(x[1] for x in pool))
+        if len(lessons)<6:continue
+        ranked,_=engine.rank_lessons(pool,engine.fact_checks(brief),{})
+        risk=[x[1] for x in ranked[:3]]
+        if len(risk)<3 or set(risk) in (set(lessons[:3]),set(lessons[-3:])):continue
+        arms={'없음':[],'초기':lessons[:3],'최근':lessons[-3:],'위험 기반':risk}
+        trials.append(dict(cid=cid,cat=cat,query=query,refs=refs,brief=brief,arms=arms,
+                      order=random.sample(list(arms),4),step=0,results={},writer=engine.WRITER_MODEL,
+                      judge=os.getenv('ANTHROPIC_REVIEW_MODEL','claude-sonnet-5-5'),prompt=engine.DRAFT_PROMPT))
+        seen.add(url)
+        if len(trials)==5:break
+    return trials
+
+def panel(db,body):
+    import hashlib,json
+    db.execute('create table if not exists editor_panel_v1(id int primary key, data jsonb not null)')
+    if body is not None and not db.execute('select pg_try_advisory_xact_lock(91352071)').fetchone()[0]:
+        return jsonify(error='이미 실행 중입니다.'),409
+    row=db.execute('select data from editor_panel_v1 where id=1').fetchone()
+    trials=row[0] if row else make_panel(db)
+    if len(trials)!=5:return jsonify(error='비교 가능한 논문 5편이 필요합니다.'),409
+    step=sum(t['step'] for t in trials) if row else -1
+    signature=hashlib.sha256(json.dumps([{k:v for k,v in t.items() if k not in ('results','order','step')}
+                            for t in trials],sort_keys=True).encode()).hexdigest()
+    if body is not None:
+        if body.get('signature')!=signature or body.get('step')!=step or step>=40:
+            return jsonify(error='진행 상태가 바뀌었습니다. 새로고침하세요.'),409
+        if not row:
+            db.execute('insert into editor_panel_v1 values(1,%s)',(Jsonb(trials),))
+        else:
+            advance(trials[step//8])
+            db.execute('update editor_panel_v1 set data=%s where id=1',(Jsonb(trials),))
+        return jsonify(step=step+1)
+    return jsonify(step=step,signature=signature,papers=[
+        dict(cid=t['cid'],title=t['refs'][0]['title'],arms=t['arms'],results=t['results']) for t in trials])
