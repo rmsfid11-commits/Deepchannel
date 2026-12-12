@@ -353,3 +353,14 @@ def editor_memory_run():
         allowed={'Invalid batch size','Invalid merge response','Invalid group','Invalid members','Invalid consolidated lesson'}
         return jsonify(error=str(e) if str(e) in allowed else 'Invalid AI response data'),502
     except Exception as e:return jsonify(error=type(e).__name__),502
+
+@app.route('/learning-fresh',methods=['GET','POST'])
+def learning_fresh():
+    try:
+        if request.method=='GET':return jsonify(learning_audit.fresh_status(library_db))
+        if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
+        p=request.get_json(silent=True)
+        if not isinstance(p,dict) or p.get('action') not in ('prepare','run'):return jsonify(error='Invalid action'),400
+        return jsonify((learning_audit.fresh_prepare if p['action']=='prepare' else learning_audit.fresh_run)(library_db))
+    except RuntimeError as e:return jsonify(error=str(e)),502
+    except Exception as e:return jsonify(error=type(e).__name__),502
