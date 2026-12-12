@@ -46,7 +46,7 @@ def tick(connect):
         except Exception as exc:
             if str(exc)=="Engine busy":
                 with connect() as db:
-                    db.execute("UPDATE editor_jobs SET error='Waiting for prior research cycle to recover',updated=now() WHERE id=%s AND state='running'",(jid,))
+                    db.execute("UPDATE editor_jobs SET error='Research engine busy; awaiting recovery',updated=now() WHERE id=%s AND state='running'",(jid,))
                 return False
             with connect() as db:
                 db.execute("""UPDATE editor_jobs SET attempts=CASE WHEN attempts>=2 THEN 0 ELSE attempts+1 END,
@@ -55,7 +55,7 @@ def tick(connect):
                   error=%s,updated=now() WHERE id=%s""",(type(exc).__name__,jid))
             return True
         with connect() as db:
-            db.execute("""UPDATE editor_jobs SET completed=completed+1,passed=passed+%s,attempts=0,
+            db.execute("""UPDATE editor_jobs SET completed=completed+1,passed=passed+%s,attempts=0,error=NULL,
               state=CASE WHEN state='cancelled' THEN state WHEN completed+failed+1>=total THEN 'finished' ELSE 'running' END,
               updated=now() WHERE id=%s""",(int(result['passed']),jid))
         if (done+1)%4==0 or done+failed+1>=total:
