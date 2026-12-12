@@ -87,11 +87,12 @@ def fetch_open_fulltext(ref):
 
 def search_open_fulltext_candidates(query,limit=8):
     """Find DOI-bearing, openly accessible PMC articles before the editorial draft."""
-    terms=re.findall(r"[A-Za-z][A-Za-z-]*",query)[:3]
+    # The editor appends an editorial angle, not part of the topic.
+    topic=re.sub(r"\s+(?:systematic review|longitudinal evidence|limitations replication|practical intervention|cross cultural evidence|recent advances)$","",query.strip(),flags=re.I)
+    terms=re.findall(r"[A-Za-z][A-Za-z-]*",topic)[:6]
     if not terms:
         return []
-    phrase=" ".join(terms).replace('"',"")
-    scoped='(TITLE:"'+phrase+'" OR ABSTRACT:"'+phrase+'")'
+    scoped=" AND ".join(f'(TITLE:"{word}" OR ABSTRACT:"{word}")' for word in terms)
     params=urllib.parse.urlencode({"query":scoped+" AND OPEN_ACCESS:Y AND IN_PMC:Y AND HAS_ABSTRACT:Y",
                                    "format":"json","resultType":"core","pageSize":min(limit,20)})
     try:
@@ -121,3 +122,24 @@ def enrich_fulltexts(refs):
         enriched.append(item)
     return enriched
 
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    for label, term in [("doi", 'DOI:"10.1037/0003-066X.55.1.68"'),
+                        ("broad", "emotion regulation limitations replication AND OPEN_ACCESS:Y AND IN_PMC:Y AND HAS_ABSTRACT:Y")]:
+        params=urllib.parse.urlencode({"query":term,"format":"json","resultType":"lite" if label=="doi" else "core","pageSize":1 if label=="doi" else 8})
+        logging.info("Probe %s",label)
+        try:
+            _get_json(EUROPE_PMC+"/search?"+params,timeout=20,retries=0)
+        except (OSError,ValueError):
+            continue
+    logging.info("Probe scoped discovery")
+    candidates=search_open_fulltext_candidates("emotion regulation limitations replication")
+    logging.info("Eligible candidates: %d",len(candidates))
+    for candidate in candidates[:3]:
+        article=fetch_open_fulltext(candidate)
+        if article:
+            logging.info("Retrieved %s sections=%d",article["pmcid"],len(article["sections"]))
+            break
+    else:
+        raise SystemExit("No verified XML in first three candidates")
