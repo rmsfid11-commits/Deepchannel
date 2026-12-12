@@ -123,3 +123,27 @@ def editions():
     except Exception:
         app.logger.warning('Edition storage unavailable')
         return jsonify(error='신문 저장소 연결 실패'),503
+
+@app.route('/article-feedback',methods=['GET','POST'])
+def article_feedback():
+    try:
+        with library_db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS lifeos_feedback (day date NOT NULL, idx integer NOT NULL, state text NOT NULL, rating integer, PRIMARY KEY(day,idx))")
+            if request.method=='GET':
+                return jsonify(items=[{'day':str(d),'idx':i,'state':s,'rating':r} for d,i,s,r in db.execute("SELECT day,idx,state,rating FROM lifeos_feedback").fetchall()])
+            if request.headers.get('Origin')!='https://deepchannel.onrender.com':
+                return jsonify(error='Origin rejected'),403
+            p=request.get_json(silent=True)
+            if not isinstance(p,dict):return jsonify(error='Invalid payload'),400
+            day=p.get('day'); idx=p.get('idx'); state=p.get('state'); rating=p.get('rating')
+            try: datetime.strptime(day,'%Y-%m-%d')
+            except (TypeError,ValueError):return jsonify(error='Invalid date'),400
+            if type(idx) is not int or not 0<=idx<7 or state not in ('미선택','공부하기','나중에','관심 없음','학습 완료') or (rating is not None and (type(rating) is not int or not 1<=rating<=5)):
+                return jsonify(error='Invalid feedback'),400
+            row=db.execute("SELECT articles FROM lifeos_editions WHERE day=%s",(day,)).fetchone()
+            if not row or idx>=len(row[0]):return jsonify(error='Article not found'),404
+            db.execute("INSERT INTO lifeos_feedback VALUES (%s,%s,%s,%s) ON CONFLICT(day,idx) DO UPDATE SET state=EXCLUDED.state,rating=EXCLUDED.rating",(day,idx,state,rating))
+            return jsonify(ok=True)
+    except Exception:
+        app.logger.warning('Feedback storage unavailable')
+        return jsonify(error='반응 저장소 연결 실패'),503
