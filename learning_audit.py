@@ -14,11 +14,16 @@ def freeze(connect):
         db.execute("SELECT pg_advisory_xact_lock(812737)")
         existing=db.execute("SELECT count(*) FROM learning_benchmark").fetchone()[0]
         if existing:return existing
-        db.execute("""INSERT INTO learning_benchmark(cycle_id,task)
-        SELECT id,jsonb_build_object('category',category,'sources',result->'sources','lessons',result->'prior_lessons')
-        FROM (SELECT *,row_number() OVER(PARTITION BY category ORDER BY id DESC) rn
-        FROM editorial_cycles WHERE status='completed' AND jsonb_array_length(result->'prior_lessons')>0) q
-        WHERE rn<=2 ON CONFLICT DO NOTHING""")
+        rows=db.execute("""SELECT id,category,result->'sources' FROM
+          (SELECT *,row_number() OVER(PARTITION BY category ORDER BY id DESC) rn
+          FROM editorial_cycles WHERE status='completed' AND jsonb_typeof(result->'sources')='array') q
+          WHERE rn<=2 ORDER BY category,id""").fetchall()
+        for cid,category,sources in rows:
+            memory=db.execute("""SELECT id,lesson FROM editorial_memory_merges
+              WHERE state='verified' AND scope IN (%s,'common')
+              ORDER BY (scope=%s) DESC,created DESC,id LIMIT 5""",(category,category)).fetchall()
+            task={"category":category,"sources":sources,"lessons":[l for _,l in memory],"memory_ids":[i for i,_ in memory],"version":"2-historical"}
+            db.execute("INSERT INTO learning_benchmark(cycle_id,task) VALUES (%s,%s) ON CONFLICT DO NOTHING",(cid,Jsonb(task)))
         return db.execute("SELECT count(*) FROM learning_benchmark").fetchone()[0]
 
 def run(connect):
@@ -45,7 +50,7 @@ def run(connect):
             if w not in ("first","second","tie"):raise RuntimeError("Invalid benchmark vote")
             votes.append(None if w=="tie" else seq[0 if w=="first" else 1]);details.append(v);usage.append(u)
         winner="B" if votes==[1,1] else "A" if votes==[0,0] else "tie"
-        result={"winner":winner,"votes":votes,"details":details,"articles":articles,"lessons":lessons,"usage":usage,"version":"1","writer":"gpt-4.1-mini","judge":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
+        result={"winner":winner,"votes":votes,"details":details,"articles":articles,"lessons":lessons,"usage":usage,"version":task.get("version","1"),"memory_ids":task.get("memory_ids",[]),"writer":"gpt-4.1-mini","judge":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
         db.execute("UPDATE learning_benchmark SET result=%s WHERE cycle_id=%s",(Jsonb(result),cid))
         return {"cycle_id":cid,"winner":winner}
 
