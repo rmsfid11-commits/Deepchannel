@@ -40,7 +40,7 @@ def extract_sections(root):
 def fetch_open_fulltext(ref):
     """Retrieve a real Europe PMC open full-text XML; never label an abstract as full text."""
     doi=ref["url"].removeprefix("https://doi.org/")
-    query=urllib.parse.urlencode({"query":"DOI:"+doi,"format":"json","pageSize":5})
+    query=urllib.parse.urlencode({"query":'DOI:"'+doi+'"',"format":"json","pageSize":5})
     try:
         with urllib.request.urlopen(EUROPE_PMC+"/search?"+query,timeout=12) as response:
             records=json.load(response).get("resultList",{}).get("result",[])
