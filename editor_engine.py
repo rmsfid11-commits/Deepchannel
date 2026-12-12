@@ -237,6 +237,7 @@ def _run_locked(connect,publish=False,job_id=None):
     if can_resume:
         result["resume_count"]=result.get("resume_count",0)+1
         result.pop("error",None)
+        result["resume_from_stage"]=result.get("failed_stage") or result.get("current_stage")
         result.pop("failed_stage",None)
     stage_started=time.monotonic()
     def stage(name):
@@ -285,7 +286,10 @@ def _run_locked(connect,publish=False,job_id=None):
             result["review_history"]=history
             if not can_resume: stage("review_checkpoint")
             # Continue after the last persisted revision instead of repeating prior paid reviews.
-            start_round=len(history) if result.get("current_stage")=="revision_checkpoint" else max(0,len(history)-1)
+            resume_stage=result.get("resume_from_stage") if can_resume else None
+            # A saved revision has already changed the article, so the next Claude round is due.
+            # A failed Claude call without a saved response retries that same round.
+            start_round=len(history) if resume_stage in ("revision_checkpoint","claude_review") else max(0,len(history)-1)
             if start_round>=3: start_round=2
             for revision in range(start_round,3):
                 stage("claude_review")
