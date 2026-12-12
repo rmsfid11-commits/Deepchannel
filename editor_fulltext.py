@@ -3,6 +3,7 @@
 The caller must not claim full-text verification when retrieval fails.
 """
 import json
+import time
 import logging
 import re
 import urllib.parse
@@ -10,6 +11,23 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 EUROPE_PMC="https://www.ebi.ac.uk/europepmc/webservices/rest"
+USER_AGENT="DeepChannelResearch/3.0 (academic article verification)"
+
+def _get_json(url, timeout=30, retries=1):
+    for attempt in range(retries+1):
+        started=time.monotonic()
+        try:
+            req=urllib.request.Request(url,headers={"User-Agent":USER_AGENT,"Accept":"application/json"})
+            with urllib.request.urlopen(req,timeout=timeout) as response:
+                data=json.load(response)
+            logging.info("Europe PMC request success elapsed=%.2fs attempt=%d",time.monotonic()-started,attempt+1)
+            return data
+        except (OSError,ValueError) as exc:
+            logging.warning("Europe PMC request failed elapsed=%.2fs attempt=%d type=%s",time.monotonic()-started,attempt+1,type(exc).__name__)
+            if attempt==retries:
+                raise
+            time.sleep(2)
+
 
 class FulltextProviderUnavailable(RuntimeError):
     """External full-text service unreachable; not a zero-results finding."""
@@ -45,15 +63,15 @@ def fetch_open_fulltext(ref):
     doi=ref["url"].removeprefix("https://doi.org/")
     query=urllib.parse.urlencode({"query":'DOI:"'+doi+'"',"format":"json","pageSize":5})
     try:
-        with urllib.request.urlopen(EUROPE_PMC+"/search?"+query,timeout=12) as response:
-            records=json.load(response).get("resultList",{}).get("result",[])
+        records=[] if ref.get("pmcid") else _get_json(EUROPE_PMC+"/search?"+query,timeout=20,retries=1).get("resultList",{}).get("result",[])
         match=next((x for x in records if (x.get("doi") or "").lower()==doi.lower() and x.get("pmcid")),None)
-        if not match:
+        pmcid=ref.get("pmcid") or (match or {}).get("pmcid")
+        if not pmcid:
             return None
-        pmcid=match["pmcid"]
         if not re.fullmatch(r"PMC[0-9]+",pmcid):
             return None
-        with urllib.request.urlopen(EUROPE_PMC+"/"+pmcid+"/fullTextXML",timeout=18) as response:
+        req=urllib.request.Request(EUROPE_PMC+"/"+pmcid+"/fullTextXML",headers={"User-Agent":USER_AGENT})
+        with urllib.request.urlopen(req,timeout=30) as response:
             raw=response.read(1800001)
             if len(raw)>1800000:
                 return None  # Never parse or silently verify truncated XML
@@ -69,18 +87,22 @@ def fetch_open_fulltext(ref):
 
 def search_open_fulltext_candidates(query,limit=8):
     """Find DOI-bearing, openly accessible PMC articles before the editorial draft."""
-    params=urllib.parse.urlencode({"query":query+" AND OPEN_ACCESS:Y AND IN_PMC:Y AND HAS_ABSTRACT:Y",
+    terms=re.findall(r"[A-Za-z][A-Za-z-]*",query)[:3]
+    if not terms:
+        return []
+    phrase=" ".join(terms).replace('"',"")
+    scoped='(TITLE:"'+phrase+'" OR ABSTRACT:"'+phrase+'")'
+    params=urllib.parse.urlencode({"query":scoped+" AND OPEN_ACCESS:Y AND IN_PMC:Y AND HAS_ABSTRACT:Y",
                                    "format":"json","resultType":"core","pageSize":min(limit,20)})
     try:
-        with urllib.request.urlopen(EUROPE_PMC+"/search?"+params,timeout=20) as response:
-            records=json.load(response).get("resultList",{}).get("result",[])
+        records=_get_json(EUROPE_PMC+"/search?"+params,timeout=30,retries=1).get("resultList",{}).get("result",[])
         candidates=[]
         for item in records:
             doi=(item.get("doi") or "").strip()
             abstract=re.sub(r"<[^>]+>"," ",item.get("abstractText") or "").strip()
             if doi and len(abstract)>=100 and item.get("pmcid"):
                 candidates.append({"title":item.get("title") or "", "url":"https://doi.org/"+doi,
-                                   "abstract":abstract[:3500]})
+                                   "abstract":abstract[:3500],"pmcid":item["pmcid"]})
         return candidates
     except (OSError,ValueError,KeyError) as exc:
         logging.warning("Europe PMC open access discovery unavailable: %s: %s",type(exc).__name__,str(exc)[:180])
