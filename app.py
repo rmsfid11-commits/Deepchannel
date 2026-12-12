@@ -303,12 +303,18 @@ def editor_quality():
             metrics=result.get('quality_metrics')
             instrumented=isinstance(metrics,dict) and 'review_rounds' in metrics
             issues=result.get('unresolved_issues',[])
+            normalized_issues=editor_engine.normalized_review_issues(issues)
+            display_metrics=dict(metrics) if instrumented else {}
+            if instrumented:
+                display_metrics['open_critical']=sum(i['severity']=='critical' for i in normalized_issues)
+                display_metrics['open_caution']=sum(i['severity']=='caution' for i in normalized_issues)
+                display_metrics['editorial_suggestions']=len(editor_engine.normalized_review_issues(result.get('editorial_suggestions',[])))
             items.append(dict(id=cid,category=category,status=status,
                 cohort='instrumented' if instrumented else 'legacy',
                 verification=result.get('verification_status','unknown'),
                 passed=result.get('passed'),published=result.get('published',False),
-                metrics=metrics if instrumented else {},
-                unresolved_issues=issues if isinstance(issues,list) else [],
+                metrics=display_metrics,
+                unresolved_issues=normalized_issues,
                 editorial_suggestions=result.get('editorial_suggestions',[])))
         def summarize(group):
             completed=[x for x in group if x['status']=='completed']
