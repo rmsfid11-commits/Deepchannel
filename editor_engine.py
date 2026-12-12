@@ -101,7 +101,7 @@ def claude_review(article,refs,category,query):
       "Use EVIDENCE only with an exact short quotation from a supplied abstract and its DOI URL. "
       "Use INFERENCE for reasoned extrapolation and HYPOTHESIS for untested proposals. "
       "A hypothesis presented as established fact must fail supported. Set supported=false when any central claim lacks evidence, even if its other parts are accurate; list the unsupported wording in issues so it can be revised. "
-      "A conventional conclusion backed by evidence is acceptable. "
+      "A conventional conclusion backed by evidence is acceptable. Treat unsupported causal language, unclear scale direction, untested intervention recommendations, and misleading cross-study comparisons as material issues. Do not set supported=true while material factual or interpretive issues remain. "
       "Scores 1-5 for accuracy, depth, narrative, originality, utility, readability. "
       "Return exactly three concrete lessons.")
     payload={"model":model,"max_tokens":8000,"system":instructions,
@@ -178,6 +178,10 @@ def validate_claude_review(review,refs):
                 evidence_valid=False
     lessons=review.get("lessons")
     if not isinstance(lessons,list) or len(lessons)!=3 or not all(isinstance(v,str) and v.strip() for v in lessons):
+        return False
+    # Conservative publication gate: unresolved reviewer issues require further
+    # revision or human triage. A high score alone must not override them.
+    if any(isinstance(issue,str) and issue.strip() for issue in issues):
         return False
     return evidence_valid and review.get("supported") is True and review.get("on_topic") is True and min(scores.values())>=3
 
@@ -329,6 +333,7 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
                 stage("revision_checkpoint")
             review=result["review"]
             result["verification_status"]="accepted" if validate_claude_review(review,refs) else "unresolved"
+            result["unresolved_issues"]=list(review.get("issues",[])) if result["verification_status"]=="unresolved" else []
         else:
             result["verification_status"]="legacy_gpt_only"
         result["review"]=review
