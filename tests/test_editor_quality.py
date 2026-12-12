@@ -5,7 +5,8 @@ import editor_engine as engine
 class QualityGateTests(unittest.TestCase):
     def setUp(self):
         self.refs=[{"title":"Study","url":"https://doi.org/10.1234/example",
-                    "abstract":"A sample of participants completed a questionnaire about their experience and reported outcomes. The study reports associations, not intervention effects."}]
+                    "abstract":"A sample of participants completed a questionnaire about their experience and reported outcomes. The study reports associations, not intervention effects.",
+                    "evidence_scope":"full_text","full_text":{"pmcid":"PMC12345","sections":[{"section":"Results","text":"The study reports associations, not intervention effects."}]}}}]
     def review(self,issues):
         return {"scores":{k:3 for k in engine.METRICS},
                 "supported":True,"on_topic":True,
@@ -30,6 +31,9 @@ class QualityGateTests(unittest.TestCase):
         brief=engine.research_evidence_brief(self.refs)[0]
         self.assertEqual(brief["evidence_scope"],"abstract_only")
         self.assertEqual(brief["doi_url"],self.refs[0]["url"])
+    def test_abstract_only_cannot_verify_central_claim(self):
+        self.refs[0]["evidence_scope"]="abstract_only"
+        self.assertFalse(engine.validate_claude_review(self.review([]),self.refs))
     def test_counts(self):
         self.assertEqual(engine.review_issue_counts(self.review(["critical: A","caution: B","editorial: C"])),
                          {"critical":1,"caution":1,"editorial":1})
