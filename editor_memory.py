@@ -35,3 +35,34 @@ def retrieve(db,category,limit=5):
       WHERE scope IN (%s,'common') AND state IN ('candidate','verified')
       ORDER BY (state='verified') DESC,jsonb_array_length(evidence) DESC,created DESC,id LIMIT %s""",
       (category,limit)).fetchall()
+
+# Conservative lexical similarity: suggestions only, never destructive merging.
+def tokens(s):
+    return set(re.findall(r'[가-힣a-z0-9]+',normalize(s)))
+
+def similarity(a,b):
+    x,y=tokens(a),tokens(b)
+    return len(x & y)/len(x | y) if x and y else 0.0
+
+def links(db):
+    init(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS editorial_memory_links (
+      left_id text REFERENCES editorial_memory(id), right_id text REFERENCES editorial_memory(id),
+      similarity double precision NOT NULL, state text NOT NULL DEFAULT 'candidate',
+      PRIMARY KEY(left_id,right_id))""")
+    rows=db.execute("SELECT id,lesson,scope FROM editorial_memory ORDER BY id").fetchall()
+    for i,(aid,a,scope) in enumerate(rows):
+        for bid,b,other in rows[i+1:]:
+            score=similarity(a,b)
+            if score>=0.65 and len(tokens(a)&tokens(b))>=4:
+                db.execute("""INSERT INTO editorial_memory_links(left_id,right_id,similarity)
+                  VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""",(aid,bid,score))
+    return db.execute("SELECT count(*) FROM editorial_memory_links").fetchone()[0]
+
+def shared_candidates(db,category,limit=5):
+    init(db)
+    return db.execute("""SELECT lesson,array_agg(DISTINCT scope) AS scopes
+      FROM editorial_memory WHERE state IN ('candidate','verified')
+      GROUP BY lesson HAVING count(DISTINCT scope)>=2
+      AND bool_or(scope=%s) ORDER BY count(DISTINCT scope) DESC,lesson LIMIT %s""",
+      (category,limit)).fetchall()
