@@ -11,6 +11,9 @@ import xml.etree.ElementTree as ET
 
 EUROPE_PMC="https://www.ebi.ac.uk/europepmc/webservices/rest"
 
+class FulltextProviderUnavailable(RuntimeError):
+    """External full-text service unreachable; not a zero-results finding."""
+
 def extract_sections(root):
     """Prefer methods/results/limitations over introduction; preserve section labels."""
     sections=[]
@@ -80,8 +83,8 @@ def search_open_fulltext_candidates(query,limit=8):
                                    "abstract":abstract[:3500]})
         return candidates
     except (OSError,ValueError,KeyError) as exc:
-        logging.warning("Europe PMC open access discovery unavailable: %s",type(exc).__name__)
-        return []
+        logging.warning("Europe PMC open access discovery unavailable: %s: %s",type(exc).__name__,str(exc)[:180])
+        raise FulltextProviderUnavailable("Europe PMC discovery unavailable: "+type(exc).__name__) from exc
 
 def enrich_fulltexts(refs):
     enriched=[]
