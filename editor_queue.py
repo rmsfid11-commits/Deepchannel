@@ -20,6 +20,26 @@ def enqueue(connect,n,recovery_test=False):
             raise ValueError("Job already active")
         return db.execute("INSERT INTO editor_jobs(total,recovery_test) VALUES (%s,%s) RETURNING id",(n,bool(recovery_test))).fetchone()[0]
 
+def retry_failed(connect,job_id):
+    """Explicitly requeue one failed single-cycle job using its saved checkpoint."""
+    if type(job_id) is not int or job_id<=0:
+        raise ValueError("Invalid job id")
+    with connect() as db:
+        init(db)
+        db.execute("SELECT pg_advisory_xact_lock(812741)")
+        if db.execute("SELECT 1 FROM editor_jobs WHERE state IN ('queued','running')").fetchone():
+            raise ValueError("Job already active")
+        job=db.execute("SELECT state,total,completed,failed,recovery_test FROM editor_jobs WHERE id=%s FOR UPDATE",(job_id,)).fetchone()
+        if not job or job[0]!='finished' or job[1]!=1 or job[2]!=0 or job[3]!=1 or job[4]:
+            raise ValueError("Job is not eligible for checkpoint retry")
+        cycle=db.execute("""SELECT id,result FROM editorial_cycles
+          WHERE status='failed' AND result->>'job_id'=%s ORDER BY id DESC LIMIT 1""",(str(job_id),)).fetchone()
+        if not cycle or not all(cycle[1].get(k) for k in ('article','sources','query','gpt_review')):
+            raise ValueError("No reusable research checkpoint")
+        db.execute("""UPDATE editor_jobs SET state='queued',failed=0,attempts=0,error=NULL,updated=now()
+          WHERE id=%s""",(job_id,))
+        return job_id
+
 def status(connect):
     with connect() as db:
         init(db)
