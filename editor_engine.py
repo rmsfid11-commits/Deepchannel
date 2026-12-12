@@ -101,7 +101,7 @@ def claude_review(article,refs,category,query):
     with urllib.request.urlopen(req,timeout=75) as res: response=json.load(res)
     raw="".join(p.get("text","") for p in response.get("content",[]) if p.get("type")=="text").strip()
     if raw.startswith("```"):
-        raw=re.sub(r"^\`\`\`(?:json)?\\s*|\\s*\`\`\`$","",raw).strip()
+        raw=raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     review=json.loads(raw)
     return review,response.get("usage",{}),model
 
