@@ -147,3 +147,37 @@ def article_feedback():
     except Exception:
         app.logger.warning('Feedback storage unavailable')
         return jsonify(error='반응 저장소 연결 실패'),503
+
+@app.route('/editorial-image/<day>/<int:idx>',methods=['GET','POST'])
+def editorial_image(day,idx):
+    import base64
+    try:
+        datetime.strptime(day,'%Y-%m-%d')
+        if not 0<=idx<7:return jsonify(error='Invalid index'),400
+        with library_db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS lifeos_images (day date NOT NULL, idx integer NOT NULL, data bytea NOT NULL, PRIMARY KEY(day,idx))")
+            db.execute("CREATE TABLE IF NOT EXISTS lifeos_image_attempts (id integer PRIMARY KEY, created_at timestamptz DEFAULT now())")
+            row=db.execute("SELECT data FROM lifeos_images WHERE day=%s AND idx=%s",(day,idx)).fetchone()
+            if row:return Response(bytes(row[0]),mimetype='image/png')
+            if request.method=='GET':return jsonify(error='Not generated'),404
+            if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
+            if not os.getenv('OPENAI_API_KEY'):return jsonify(error='API key missing'),503
+            edition=db.execute("SELECT articles FROM lifeos_editions WHERE day=%s",(day,)).fetchone()
+            if not edition or idx>=len(edition[0]):return jsonify(error='Article missing'),404
+            article=edition[0][idx]
+            # One paid attempt globally until the pilot is reviewed; no automatic retries.
+            if not db.execute("INSERT INTO lifeos_image_attempts(id) VALUES (1) ON CONFLICT DO NOTHING RETURNING id").fetchone():return jsonify(error='테스트 1회 한도 도달'),429
+            db.commit()
+            prompt="Create a realistic conceptual editorial photograph for an independent Korean personal growth magazine. Muted olive and warm beige, natural light, subtle film texture, calm composition, generous negative space. No text, logos, or identifiable real people. Illustrative not documentary. Article topic: "+article['title'][:200]+" / "+article['summary'][:500]
+            payload=json.dumps({'model':'gpt-image-1','prompt':prompt,'size':'1536x1024','quality':'low','n':1}).encode()
+            req=urllib.request.Request('https://api.openai.com/v1/images/generations',data=payload,headers={'Authorization':'Bearer '+os.environ['OPENAI_API_KEY'],'Content-Type':'application/json'})
+            try:
+                with urllib.request.urlopen(req,timeout=180) as res: data=base64.b64decode(json.load(res)['data'][0]['b64_json'],validate=True)
+            except urllib.error.HTTPError as exc:
+                return jsonify(error='이미지 API 오류 HTTP '+str(exc.code)),502
+            if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data)>8*1024*1024:return jsonify(error='Invalid image'),502
+            db.execute("INSERT INTO lifeos_images VALUES (%s,%s,%s)",(day,idx,data))
+            return Response(data,mimetype='image/png')
+    except Exception:
+        app.logger.warning('Editorial image operation failed')
+        return jsonify(error='이미지 처리 실패'),503
