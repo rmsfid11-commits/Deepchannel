@@ -394,7 +394,7 @@ def editor_claude_health():
     import time
     started=time.monotonic()
     try:
-        model=os.getenv('ANTHROPIC_REVIEW_MODEL','claude-sonnet-4-5')
+        model=os.getenv('ANTHROPIC_REVIEW_MODEL','claude-sonnet-5-5')
         payload={'model':model,'max_tokens':24,'messages':[{'role':'user','content':'Reply with OK only.'}]}
         req=urllib.request.Request('https://api.anthropic.com/v1/messages',
           data=json.dumps(payload).encode(),headers={'x-api-key':os.environ['ANTHROPIC_API_KEY'],
