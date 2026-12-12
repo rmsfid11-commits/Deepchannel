@@ -1,5 +1,6 @@
 """Run with: python -m unittest discover -s tests -p 'test_editor_quality.py'."""
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 import editor_engine as engine
 import editor_fulltext
@@ -50,6 +51,11 @@ class QualityGateTests(unittest.TestCase):
             enriched=editor_fulltext.enrich_fulltexts(self.refs)
         self.assertEqual(enriched[0]["evidence_scope"],"full_text")
         self.assertEqual(enriched[0]["full_text"]["pmcid"],"PMC12345")
+
+    def test_fulltext_section_priority(self):
+        root=ET.fromstring('<article><body><sec><title>Introduction</title><p>Background.</p></sec><sec><title>Methods</title><p>Sample design.</p></sec><sec><title>Results</title><p>Observed association.</p></sec></body></article>')
+        sections=editor_fulltext.extract_sections(root)
+        self.assertEqual([x["section"] for x in sections],["Results","Methods","Introduction"])
 
     def test_counts(self):
         self.assertEqual(engine.review_issue_counts(self.review(["critical: A","caution: B","editorial: C"])),
