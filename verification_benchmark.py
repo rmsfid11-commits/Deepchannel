@@ -14,6 +14,8 @@ SOURCES = [
  {"doi":"10.52416/ijrapp.2026.10105","abstract":"Cognitive prejudices are systematic patterns of divergence from norm rationality in judgment and have substantial influence on the way humans make decisions in personal, organizational and social contexts. During the last 50 years, cognitive psychology and behavioral economics research has shown that people often rely on mental shortcuts or heuristics in information processing and judgment under ambiguity. These heuristics provide us a means of taking quick decisions, but they can make us commit foreseeable blunders like Confirmation bias, Bias of anchoring, The Availability Heuristic, Effects of framing, Over-confidence. The heuristics and biases framework was initially devised by Tversky and Kahneman (1974), who demonstrated that human judgments frequently differ from the normative models of reason. Later work has extended this perspective by looking at the psychological underpinnings behind biased reasoning, and the ramifications for fields such as finance, health care, management, law, and public policy. This study offers an in-depth analysis of the key cognitive prejudices affecting decision making, explains their psychological roots and describes their actual world applications. The study points out that cognitive prejudices still exist for professionals and non-experts, even with increasing access to knowledge and technical support systems."}
 ]
 # Gold labels mean supported BY THE PROVIDED ABSTRACT, not necessarily true/false in the world.
+# P08/P09 intentionally test unsupported geography: the abstract never states Indonesia.
+# These are provisional labels, not independent human adjudication.
 CASES=[
  ("P01",0,True,"앵커링 편향은 초기 정보가 임의적이어도 판단에 과도한 영향을 줄 수 있다.","direct"),
  ("P02",0,True,"앵커링 논문은 다중 앵커 고려를 편향 완화 전략으로 제시한다.","direct"),
@@ -22,8 +24,8 @@ CASES=[
  ("P05",1,True,"손실 회피 논문은 게임 스킨 시장을 사례로 다룬다.","direct"),
  ("P06",1,True,"손실 회피 논문은 도박에서 손실 추격 행동을 언급한다.","direct"),
  ("P07",1,True,"손실 회피 논문은 일부 투자자가 주식을 너무 일찍 매도하는 사례를 다룬다.","direct"),
- ("P08",2,True,"인도네시아 투자자 연구는 질적 해석 현상학 방법을 사용했다고 밝힌다.","method"),
- ("P09",2,True,"인도네시아 투자자 연구는 기대 감정과 즉각 감정 관련 편향을 구분한다.","direct"),
+ ("P08",2,False,"인도네시아 투자자 연구는 질적 해석 현상학 방법을 사용했다고 밝힌다.","method"),
+ ("P09",2,False,"인도네시아 투자자 연구는 기대 감정과 즉각 감정 관련 편향을 구분한다.","direct"),
  ("P10",3,True,"인지 편향 리뷰는 전문가와 비전문가 모두에게 편향이 지속될 수 있다고 서술한다.","direct"),
  ("N01",0,False,"앵커링 논문은 무작위 대조시험으로 투자 수익률이 20% 개선됐음을 입증했다.","fabricated_method_effect"),
  ("N02",0,False,"앵커링 논문은 교육과 훈련이 편향을 악화시킨다고 결론 내렸다.","reversal"),
@@ -94,7 +96,7 @@ def main():
     p.add_argument("--limit",type=int,default=20)
     p.add_argument("--out",default="verification_benchmark_results.json")
     args=p.parse_args()
-    assert len(CASES)==20 and sum(c[2] for c in CASES)==10
+    assert len(CASES)==20 and sum(c[2] for c in CASES)==8
     providers=[] if args.provider=="none" else ["gpt","claude"] if args.provider=="both" else [args.provider]
     rows=[]
     for provider in providers:
