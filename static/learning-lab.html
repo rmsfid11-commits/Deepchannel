@@ -214,12 +214,14 @@ benchRefresh().catch(e=>document.getElementById('benchStatus').textContent=e.mes
    let data;
    try{data=JSON.parse(body)}catch(e){throw new Error('서버 응답이 JSON이 아닙니다 (HTTP '+response.status+'). 로그인 상태를 확인하세요.')}
    if(!response.ok)throw new Error(data.error||('HTTP '+response.status));
-   summary.textContent='최근 '+data.total+'건 | 완료 '+data.completed+'건 | 검증 통과 '+data.accepted+'건 | 미해결 '+data.unresolved+'건';
+   const modern=data.cohorts.instrumented, legacy=data.cohorts.legacy;
+   const rate=modern.acceptance_rate==null?'표본 없음':(modern.acceptance_rate*100).toFixed(1)+'%';
+   summary.textContent='새 검증 체계: '+modern.total+'건 (완료 '+modern.completed+', 독립 검증 '+modern.independently_reviewed+', 통과 '+modern.accepted+', 미해결 '+modern.unresolved+', 통과율 '+rate+') | 기존 기록: '+legacy.total+'건 (새 체계 통과율 계산에서 제외)';
    const items=Array.isArray(data.items)?data.items:[];
    details.textContent=items.length?items.map(function(x){
     const m=x.metrics||{};
     const issues=(x.unresolved_issues||[]).map(function(v){return typeof v==='string'?v:(v.severity+': '+v.detail)}).join(' / ');
-    return '#'+x.id+' '+x.category+' | '+x.status+' | '+x.verification+' | '+(x.passed?'통과':'미통과')+
+    return (x.cohort==='instrumented'?'[새 체계] ':'[기존 기록] ')+'#'+x.id+' '+x.category+' | '+x.status+' | '+x.verification+' | '+(x.passed?'통과':'미통과')+
       '\n검증 '+(m.review_rounds??'미집계')+'회, GPT '+(m.openai_calls??'미집계')+'회, Claude '+(m.claude_calls??'미집계')+'회'+
       (issues?'\n미해결: '+issues:'');
    }).join('\n\n'):'조회된 연구가 없습니다.';
