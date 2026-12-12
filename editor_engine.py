@@ -75,7 +75,7 @@ def run(connect,publish=False):
     with connect() as db:
         init(db)
         if not db.execute("SELECT pg_try_advisory_xact_lock(812736)").fetchone()[0]: raise RuntimeError("Engine busy")
-        if db.execute("SELECT 1 FROM editorial_cycles WHERE status='running' AND created>now()-interval '10 minutes'").fetchone(): raise RuntimeError("Engine busy")
+        if db.execute("SELECT 1 FROM editorial_cycles WHERE status='running' AND created>now()-interval '6 minutes'").fetchone(): raise RuntimeError("Engine busy")
         db.execute("UPDATE editorial_cycles SET status='interrupted' WHERE status='running'")
         n=db.execute("SELECT count(*) FROM editorial_cycles").fetchone()[0]
         cat,query=TOPICS[n%len(TOPICS)]
