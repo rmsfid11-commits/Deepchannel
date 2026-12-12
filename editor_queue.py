@@ -1,0 +1,77 @@
+"""Persistent serial worker. PostgreSQL session lock fences worker ownership."""
+import time, threading, logging
+from psycopg.types.json import Jsonb
+import editor_engine
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS editor_jobs (
+      id bigserial PRIMARY KEY, state text NOT NULL DEFAULT 'queued',
+      total integer NOT NULL, completed integer NOT NULL DEFAULT 0,
+      passed integer NOT NULL DEFAULT 0, failed integer NOT NULL DEFAULT 0,
+      attempts integer NOT NULL DEFAULT 0, error text,
+      created timestamptz DEFAULT now(), updated timestamptz DEFAULT now())""")
+
+def enqueue(connect,n):
+    if type(n) is not int or n not in (10,50,100):raise ValueError("Invalid count")
+    with connect() as db:
+        init(db)
+        db.execute("SELECT pg_advisory_xact_lock(812741)")
+        if db.execute("SELECT 1 FROM editor_jobs WHERE state IN ('queued','running')").fetchone():
+            raise ValueError("Job already active")
+        return db.execute("INSERT INTO editor_jobs(total) VALUES (%s) RETURNING id",(n,)).fetchone()[0]
+
+def status(connect):
+    with connect() as db:
+        init(db)
+        rows=db.execute("SELECT id,state,total,completed,passed,failed,attempts,error,created,updated FROM editor_jobs ORDER BY id DESC LIMIT 10")
+        keys=[c.name for c in rows.description]
+        return [dict(zip(keys,r)) for r in rows.fetchall()]
+
+def stop(connect):
+    with connect() as db:
+        init(db)
+        db.execute("UPDATE editor_jobs SET state='cancelled',updated=now() WHERE state IN ('queued','running')")
+
+def tick(connect):
+    with connect() as owner:
+        if not owner.execute("SELECT pg_try_advisory_lock(812740)").fetchone()[0]:return False
+        owner.commit()
+        with connect() as db:
+            init(db)
+            row=db.execute("SELECT id,total,completed,failed,attempts FROM editor_jobs WHERE state IN ('queued','running') ORDER BY id LIMIT 1 FOR UPDATE").fetchone()
+            if not row:return False
+            jid,total,done,failed,attempts=row
+            db.execute("UPDATE editor_jobs SET state='running',updated=now() WHERE id=%s",(jid,))
+        try:
+            result=editor_engine.run(connect,False)
+        except Exception as exc:
+            if str(exc)=="Engine busy":return False
+            with connect() as db:
+                db.execute("""UPDATE editor_jobs SET attempts=CASE WHEN attempts>=2 THEN 0 ELSE attempts+1 END,
+                  failed=failed+CASE WHEN attempts>=2 THEN 1 ELSE 0 END,
+                  state=CASE WHEN state='cancelled' THEN state WHEN completed+failed+CASE WHEN attempts>=2 THEN 1 ELSE 0 END>=total THEN 'finished' ELSE 'running' END,
+                  error=%s,updated=now() WHERE id=%s""",(type(exc).__name__,jid))
+            return True
+        with connect() as db:
+            db.execute("""UPDATE editor_jobs SET completed=completed+1,passed=passed+%s,attempts=0,
+              state=CASE WHEN state='cancelled' THEN state WHEN completed+failed+1>=total THEN 'finished' ELSE 'running' END,
+              updated=now() WHERE id=%s""",(int(result['passed']),jid))
+        if (done+1)%4==0 or done+failed+1>=total:
+            try:
+                m=editor_engine.editor_memory.semantic_merge(connect,editor_engine.chat)
+                for _ in range(m['merged']):
+                    editor_engine.editor_memory.review_merge(connect,editor_engine.chat)
+            except Exception:
+                logging.exception("Queue memory consolidation failed")
+        return True
+
+def start(connect):
+    def loop():
+        while True:
+            try:
+                worked=tick(connect)
+            except Exception:
+                logging.exception("Queue worker tick failed")
+                worked=False
+            time.sleep(2 if worked else 10)
+    threading.Thread(target=loop,name="editor-queue",daemon=True).start()
