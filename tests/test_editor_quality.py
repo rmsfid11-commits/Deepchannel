@@ -9,7 +9,7 @@ class QualityGateTests(unittest.TestCase):
     def setUp(self):
         self.refs=[{"title":"Study","url":"https://doi.org/10.1234/example",
                     "abstract":"A sample of participants completed a questionnaire about their experience and reported outcomes. The study reports associations, not intervention effects.",
-                    "evidence_scope":"full_text","full_text":{"pmcid":"PMC12345","sections":[{"section":"Results","text":"The study reports associations, not intervention effects."}]}}}]
+                    "evidence_scope":"full_text","full_text":{"pmcid":"PMC12345","sections":[{"section":"Results","text":"The study reports associations, not intervention effects."}]}}]
     def review(self,issues):
         return {"scores":{k:3 for k in engine.METRICS},
                 "supported":True,"on_topic":True,
@@ -32,7 +32,7 @@ class QualityGateTests(unittest.TestCase):
         self.assertFalse(engine.validate_claude_review(review,self.refs))
     def test_evidence_brief_scope(self):
         brief=engine.research_evidence_brief(self.refs)[0]
-        self.assertEqual(brief["evidence_scope"],"abstract_only")
+        self.assertEqual(brief["evidence_scope"],"full_text")
         self.assertEqual(brief["doi_url"],self.refs[0]["url"])
     def test_abstract_only_cannot_verify_central_claim(self):
         self.refs[0]["evidence_scope"]="abstract_only"
