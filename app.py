@@ -364,3 +364,20 @@ def learning_fresh():
         return jsonify((learning_audit.fresh_prepare if p['action']=='prepare' else learning_audit.fresh_run)(library_db))
     except RuntimeError as e:return jsonify(error=str(e)),502
     except Exception as e:return jsonify(error=type(e).__name__),502
+
+@app.post('/editor-autonomous-step')
+def editor_autonomous_step():
+    if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
+    p=request.get_json(silent=True)
+    if not isinstance(p,dict) or p.get('action') not in ('research','merge','review'):return jsonify(error='Invalid action'),400
+    try:
+        if p['action']=='research':
+            result=editor_engine.run(library_db,False)
+            return jsonify(id=result['id'],category=result['category'],passed=result['passed'],usage=result.get('usage',[]))
+        with library_db() as db:
+            editor_engine.init(db)
+            editor_engine.editor_memory.backfill(db)
+        if p['action']=='merge':return jsonify(editor_engine.editor_memory.semantic_merge(library_db,editor_engine.chat))
+        return jsonify(editor_engine.editor_memory.review_merge(library_db,editor_engine.chat))
+    except RuntimeError as e:return jsonify(error=str(e)),502
+    except Exception as e:return jsonify(error=type(e).__name__),502
