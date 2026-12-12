@@ -11,6 +11,9 @@ def init(db):
 def freeze(connect):
     with connect() as db:
         init(db)
+        db.execute("SELECT pg_advisory_xact_lock(812737)")
+        existing=db.execute("SELECT count(*) FROM learning_benchmark").fetchone()[0]
+        if existing:return existing
         db.execute("""INSERT INTO learning_benchmark(cycle_id,task)
         SELECT id,jsonb_build_object('category',category,'sources',result->'sources','lessons',result->'prior_lessons')
         FROM (SELECT *,row_number() OVER(PARTITION BY category ORDER BY id DESC) rn
