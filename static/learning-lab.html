@@ -75,4 +75,28 @@ document.getElementById('freshStart').onclick=async()=>{
  }catch(e){status.textContent='중단: '+e.message;}finally{freshBusy=false;buttons.forEach(b=>b.disabled=false);}
 };
 freshRefresh().catch(e=>document.getElementById('freshStatus').textContent=e.message);
+</script><hr><h2>통합 연구 실행</h2><p>연구와 교훈 통합·검수를 순차 실행합니다. 발행하지 않는 연구용 기사입니다. 브라우저를 유지하세요.</p><label>연구 횟수 <select id="autoCount"><option>10</option><option selected>50</option><option>100</option></select></label><button id="autoStart">통합 연구 시작</button><button id="autoStop">중단</button><p id="autoStatus" role="status"></p><script>
+let autoBusy=false,autoStop=false;
+async function autoApi(action){const r=await fetch('/editor-autonomous-step',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d}
+document.getElementById('autoStop').onclick=()=>autoStop=true;
+document.getElementById('autoStart').onclick=async()=>{
+ if(autoBusy||freshBusy||running||memoryBusy)return;
+ const n=Number(document.getElementById('autoCount').value);
+ if(!confirm('연구 '+n+'회와 추가 통합·검수 API 호출을 실행합니다.'))return;
+ autoBusy=true;autoStop=false;let done=0,passed=0,reviewed=0;
+ const buttons=[...document.querySelectorAll('button')].filter(b=>b.id!=='autoStop');buttons.forEach(b=>b.disabled=true);
+ const status=document.getElementById('autoStatus');
+ try{
+  for(let i=0;i<n&&!autoStop;i++){
+   status.textContent='연구 '+(i+1)+'/'+n;
+   const d=await autoApi('research');done++;if(d.passed)passed++;
+   if(!autoStop&&((i+1)%4===0||i+1===n)){
+    const m=await autoApi('merge');
+    for(let j=0;j<(m.merged||0)&&!autoStop;j++){const v=await autoApi('review');if(v.done)break;reviewed++;}
+   }
+  }
+  status.textContent=(autoStop?'중단':'완료')+' | 연구 '+done+'회, 통과 '+passed+'회, 검수 '+reviewed+'회';
+ }catch(e){status.textContent='중단: '+e.message+' | 연구 '+done+'회, 통과 '+passed+'회, 검수 '+reviewed+'회';}
+ finally{autoBusy=false;buttons.forEach(b=>b.disabled=false);}
+};
 </script></html>
