@@ -6,6 +6,7 @@ import json
 import time
 import logging
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -24,6 +25,8 @@ def _get_json(url, timeout=30, retries=1):
             return data
         except (OSError,ValueError) as exc:
             logging.warning("Europe PMC request failed elapsed=%.2fs attempt=%d type=%s",time.monotonic()-started,attempt+1,type(exc).__name__)
+            if isinstance(exc,urllib.error.HTTPError) and exc.code in (429,503):
+                raise
             if attempt==retries:
                 raise
             time.sleep(2)
@@ -58,7 +61,7 @@ def extract_sections(root):
     ranked=sorted(enumerate(sections),key=lambda pair:(priority(pair[1]),pair[0]))
     return [section for _,section in ranked[:8]]
 
-def fetch_open_fulltext(ref):
+def _europe_fulltext(ref):
     """Retrieve a real Europe PMC open full-text XML; never label an abstract as full text."""
     doi=ref["url"].removeprefix("https://doi.org/")
     query=urllib.parse.urlencode({"query":'DOI:"'+doi+'"',"format":"json","pageSize":5})
@@ -85,6 +88,86 @@ def fetch_open_fulltext(ref):
         logging.info("Full text unavailable for %s: %s",doi,type(exc).__name__)
         return None
 
+NCBI="https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+
+class _FetchedPMC(dict):
+    """In-memory candidate parsed directly from EFetch."""
+
+def _ncbi_xml(ids):
+    params=urllib.parse.urlencode(dict(db="pmc",id=",".join(ids),retmode="xml",tool="DeepChannelResearch"))
+    request=urllib.request.Request(NCBI+"efetch.fcgi?"+params,headers={"User-Agent":USER_AGENT})
+    with urllib.request.urlopen(request,timeout=18) as response:
+        raw=response.read(6000001)
+    if len(raw)>6000000:
+        raise ValueError("PMC XML too large")
+    root=ET.fromstring(raw)
+    if root.tag!="pmc-articleset" or root.find(".//ERROR") is not None:
+        raise ValueError("Unexpected PMC response")
+    found=[]
+    for article in root.findall("./article"):
+        meta=article.find("./front/article-meta")
+        if meta is None or article.find("./body") is None:
+            continue
+        pmcid=meta.findtext("article-id[@pub-id-type='pmcid']","").strip()
+        doi=meta.findtext("article-id[@pub-id-type='doi']","").strip()
+        if pmcid not in {"PMC"+i for i in ids} or not re.fullmatch(r"10\.[0-9]+/\S+",doi):
+            continue
+        sections=extract_sections(article)
+        if not sections:
+            continue
+        def field(path):
+            node=meta.find(path)
+            return " ".join("".join(node.itertext()).split()) if node is not None else ""
+        found.append(_FetchedPMC(title=field("title-group/article-title"),abstract=field("abstract")[:3500],
+                          url="https://doi.org/"+doi,pmcid=pmcid,
+                          full_text=dict(pmcid=pmcid,source="NCBI PMC EFetch",sections=sections,
+                                         extraction_scope="selected_sections_not_complete_paper")))
+    return found
+
+def _ncbi_search(terms,limit):
+    query=" AND ".join(f'"{w}"[Title/Abstract]' for w in terms)+" AND open access[filter]"
+    params=urllib.parse.urlencode(dict(db="pmc",term=query,retmode="json",retmax=min(limit,8),tool="DeepChannelResearch"))
+    try:
+        req=urllib.request.Request(NCBI+"esearch.fcgi?"+params,headers={"User-Agent":USER_AGENT})
+        with urllib.request.urlopen(req,timeout=15) as response:
+            result=json.load(response)["esearchresult"]
+        if result.get("errorlist") or result.get("ERROR"):
+            raise ValueError("PMC search error")
+        ids=[i for i in result["idlist"] if re.fullmatch("[0-9]+",i)]
+        candidates=[]
+        errors=0
+        for offset in range(0,len(ids),3):
+            time.sleep(0.4)
+            try:
+                batch=_ncbi_xml(ids[offset:offset+3])
+            except (OSError,ValueError,ET.ParseError):
+                errors+=1
+                continue
+            candidates.extend(x for x in batch if x["title"] and len(x["abstract"])>=100)
+            if len(candidates)>=3:
+                break
+        if not candidates and errors:
+            raise ValueError("PMC article retrieval incomplete")
+        logging.info("NCBI PMC verified candidates=%d",len(candidates))
+        return candidates[:limit]
+    except (OSError,ValueError,KeyError,ET.ParseError) as exc:
+        raise FulltextProviderUnavailable("NCBI PMC discovery unavailable: "+type(exc).__name__) from exc
+
+def fetch_open_fulltext(ref):
+    full=_europe_fulltext(ref)
+    if full:
+        return full
+    pmcid=ref.get("pmcid") or ""
+    if re.fullmatch("PMC[0-9]+",pmcid):
+        try:
+            time.sleep(0.4)
+            for item in _ncbi_xml([pmcid[3:]]):
+                if item["url"].lower()==ref["url"].lower():
+                    return item["full_text"]
+        except (OSError,ValueError,ET.ParseError) as exc:
+            logging.warning("NCBI PMC XML failed %s %s",pmcid,type(exc).__name__)
+    return None
+
 def search_open_fulltext_candidates(query,limit=8):
     """Find DOI-bearing, openly accessible PMC articles before the editorial draft."""
     # The editor appends an editorial angle, not part of the topic.
@@ -104,16 +187,18 @@ def search_open_fulltext_candidates(query,limit=8):
             if doi and len(abstract)>=100 and item.get("pmcid"):
                 candidates.append({"title":item.get("title") or "", "url":"https://doi.org/"+doi,
                                    "abstract":abstract[:3500],"pmcid":item["pmcid"]})
-        return candidates
+        if candidates:
+            return candidates
     except (OSError,ValueError,KeyError) as exc:
         logging.warning("Europe PMC open access discovery unavailable: %s: %s",type(exc).__name__,str(exc)[:180])
-        raise FulltextProviderUnavailable("Europe PMC discovery unavailable: "+type(exc).__name__) from exc
+    return _ncbi_search(terms,limit)
 
 def enrich_fulltexts(refs):
     enriched=[]
     for ref in refs:
         item=dict(ref)
-        full=fetch_open_fulltext(ref)
+        full=ref.get("full_text") if isinstance(ref,_FetchedPMC) else fetch_open_fulltext(ref)
+        item.pop("full_text",None)
         if full:
             item["full_text"]=full
             item["evidence_scope"]="full_text"
@@ -137,7 +222,7 @@ if __name__ == "__main__":
     candidates=search_open_fulltext_candidates("emotion regulation limitations replication")
     logging.info("Eligible candidates: %d",len(candidates))
     for candidate in candidates[:3]:
-        article=fetch_open_fulltext(candidate)
+        article=candidate.get("full_text") or fetch_open_fulltext(candidate)
         if article:
             logging.info("Retrieved %s sections=%d",article["pmcid"],len(article["sections"]))
             break
