@@ -72,6 +72,7 @@ def run(connect,publish=False):
         passed=review.get("supported") is True and min(scores.values())>=3
         result["lessons"]=lessons
         result["passed"]=passed
+        result["archive_state"]="candidate" if passed else "needs_revision"
         result["published"]=False
         with connect() as db:
             if publish and passed:
