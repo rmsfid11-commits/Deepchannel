@@ -98,7 +98,7 @@ def review_issue_counts(review):
 def fetch_open_fulltext(ref):
     """Retrieve a real Europe PMC open full-text XML; never label an abstract as full text."""
     doi=ref["url"].removeprefix("https://doi.org/")
-    query=urllib.parse.urlencode({"query":"EXT_ID:"+doi,"format":"json","pageSize":5})
+    query=urllib.parse.urlencode({"query":"DOI:"+doi,"format":"json","pageSize":5})
     try:
         with urllib.request.urlopen("https://www.ebi.ac.uk/europepmc/webservices/rest/search?"+query,timeout=12) as response:
             records=json.load(response).get("resultList",{}).get("result",[])
@@ -118,14 +118,14 @@ def fetch_open_fulltext(ref):
             paragraphs=[" ".join(" ".join(p.itertext()).split()) for p in sec.findall("./p")]
             body=" ".join(paragraphs).strip()
             if body:
-                sections.append({"section":title[:120],"text":body[:5000]})
+                sections.append({"section":title[:120],"text":body[:2000]})
         if not sections:
             body=root.find(".//body")
             if body is not None:
                 sections=[{"section":"Body","text":" ".join(" ".join(body.itertext()).split())[:12000]}]
         if not sections:
             return None
-        return {"pmcid":pmcid,"source":"Europe PMC fullTextXML","sections":sections[:16]}
+        return {"pmcid":pmcid,"source":"Europe PMC fullTextXML","sections":sections[:8]}
     except (OSError,ValueError,ET.ParseError,KeyError,StopIteration) as exc:
         logging.info("Full text unavailable for %s: %s",doi,type(exc).__name__)
         return None
@@ -351,7 +351,7 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             result['new_sources']=sum(x['url'].lower() not in seen for x in refs)
             if len(refs)<2: raise RuntimeError("Insufficient on-topic abstracts")
             stage("fulltext_retrieval")
-            refs=enrich_fulltexts(refs)
+            refs=enrich_fulltexts(refs[:3])
             result["fulltext_count"]=sum(r.get("evidence_scope")=="full_text" for r in refs)
             if result["fulltext_count"]==0:
                 raise RuntimeError("No verified open full text available; full-text research cannot proceed")
