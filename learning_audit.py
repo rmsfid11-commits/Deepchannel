@@ -61,4 +61,14 @@ def status(connect):
     a=sum(w=="A" for _,_,w in rows);b=sum(w=="B" for _,_,w in rows);t=sum(w=="tie" for _,_,w in rows)
     n=a+b
     p=min(1,2*sum(math.comb(n,i) for i in range(min(a,b)+1))/2**n) if n else 1
-    return {"total":len(rows),"completed":a+b+t,"A":a,"B":b,"tie":t,"p":p,"criterion_met":len(rows)==24 and a+b+t==24 and b/24>=.6 and b>a and p<.05,"items":[{"id":i,"category":c,"winner":w} for i,c,w in rows]}
+    with connect() as db:
+        judgments=db.execute("SELECT result->'details' FROM learning_benchmark WHERE result IS NOT NULL").fetchall()
+    first=second=ties=order_conflicts=0
+    for (details,) in judgments:
+        if not isinstance(details,list):continue
+        labels=[d.get("winner") for d in details if isinstance(d,dict)]
+        first+=labels.count("first")
+        second+=labels.count("second")
+        ties+=labels.count("tie")
+        order_conflicts+=int(labels in (["first","first"],["second","second"]))
+    return {"judge_diagnostics":{"first":first,"second":second,"tie":ties,"order_conflicts":order_conflicts},"total":len(rows),"completed":a+b+t,"A":a,"B":b,"tie":t,"p":p,"criterion_met":len(rows)==24 and a+b+t==24 and b/24>=.6 and b>a and p<.05,"items":[{"id":i,"category":c,"winner":w} for i,c,w in rows]}
