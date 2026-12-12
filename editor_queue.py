@@ -1,6 +1,5 @@
 """Persistent serial worker. PostgreSQL session lock fences worker ownership."""
 import time, threading, logging
-from psycopg.types.json import Jsonb
 import editor_engine
 
 def init(db):
