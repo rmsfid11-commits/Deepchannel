@@ -289,6 +289,32 @@ def editor_engine_status():
             return jsonify(items=[{'id':i,'category':c,'status':s,'result':v} for i,c,s,v in rows])
     except Exception:return jsonify(error='Engine database unavailable'),503
 
+@app.get('/editor-quality')
+def editor_quality():
+    """Read-only quality dashboard; never triggers paid provider calls."""
+    try:
+        with library_db() as db:
+            editor_engine.init(db)
+            rows=db.execute("""SELECT id,category,status,result FROM editorial_cycles
+                ORDER BY id DESC LIMIT 100""").fetchall()
+        items=[]
+        for cid,category,status,result in rows:
+            result=result or {}
+            issues=result.get('unresolved_issues',[])
+            items.append(dict(id=cid,category=category,status=status,
+                verification=result.get('verification_status','unknown'),
+                passed=result.get('passed'),published=result.get('published',False),
+                metrics=result.get('quality_metrics',{}),
+                unresolved_issues=issues if isinstance(issues,list) else [],
+                editorial_suggestions=result.get('editorial_suggestions',[])))
+        completed=[x for x in items if x['status']=='completed']
+        return jsonify(total=len(items),completed=len(completed),
+            accepted=sum(x['verification']=='accepted' for x in completed),
+            unresolved=sum(x['verification'] in ('unresolved','reviewer_unavailable') for x in completed),
+            items=items)
+    except Exception:
+        return jsonify(error='Quality metrics unavailable'),503
+
 @app.post('/editor-engine')
 def editor_engine_run():
     if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
