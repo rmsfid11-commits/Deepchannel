@@ -59,4 +59,20 @@ async function memoryBatch(n){
 }
 document.getElementById('membatch').onclick=()=>memoryBatch(10);
 document.getElementById('membatch50').onclick=()=>memoryBatch(50);
+</script><hr><h2>새 자료 학습 효과 검증 · 성장 기록</h2><p>기존 연구에 등장하지 않은 DOI 자료로 24개 과제를 준비하고, 기사별 독립 채점으로 비교합니다. 연구 횟수별 결과를 보존합니다.</p><button id="freshStart">새 자료 검증 시작</button><button id="freshStop">다음 과제부터 중단</button><p id="freshStatus" role="status"></p><pre id="freshHistory"></pre><script>
+let freshBusy=false,freshStop=false;
+async function freshApi(action){const r=await fetch('/learning-fresh',action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}:{});const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d}
+async function freshRefresh(){const d=await freshApi();document.getElementById('freshHistory').textContent=d.cohorts.map(c=>'연구 '+c.cohort+'회 시점 | '+c.completed+'/'+c.total+' 완료 | A '+c.A+' / B '+c.B+' / 무 '+c.tie+' | B 승률 '+(c.completed?100*c.B/c.completed:0).toFixed(1)+'%').join('\n');return d}
+document.getElementById('freshStop').onclick=()=>freshStop=true;
+document.getElementById('freshStart').onclick=async()=>{
+ if(freshBusy||running||memoryBusy||!confirm('새 자료 24개 과제 준비 및 과제당 API 4회 실행. 화면을 유지하세요.'))return;
+ freshBusy=true;freshStop=false;const status=document.getElementById('freshStatus');
+ const buttons=[...document.querySelectorAll('button')].filter(b=>b.id!=='freshStop');buttons.forEach(b=>b.disabled=true);
+ try{
+  for(let i=0;i<25&&!freshStop;i++){status.textContent='새 자료 준비 중';const d=await freshApi('prepare');await freshRefresh();if(d.done)break;}
+  for(let i=0;i<24&&!freshStop;i++){status.textContent='기사 독립 채점 중';const d=await freshApi('run');await freshRefresh();if(d.done)break;}
+  status.textContent=freshStop?'중단됨':'실행 종료';
+ }catch(e){status.textContent='중단: '+e.message;}finally{freshBusy=false;buttons.forEach(b=>b.disabled=false);}
+};
+freshRefresh().catch(e=>document.getElementById('freshStatus').textContent=e.message);
 </script></html>
