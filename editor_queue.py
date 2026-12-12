@@ -24,7 +24,20 @@ def status(connect):
         init(db)
         rows=db.execute("SELECT id,state,total,completed,passed,failed,attempts,error,created,updated FROM editor_jobs ORDER BY id DESC LIMIT 10")
         keys=[c.name for c in rows.description]
-        return [dict(zip(keys,r)) for r in rows.fetchall()]
+        jobs=[dict(zip(keys,r)) for r in rows.fetchall()]
+        cycles=db.execute("""SELECT id,category,status,created,result FROM editorial_cycles ORDER BY id DESC LIMIT 12""").fetchall() if db.execute("SELECT to_regclass('public.editorial_cycles')").fetchone()[0] else []
+        latest=[{"id":cid,"category":cat,"status":state,"created":created.isoformat() if created else None,
+                 "stage":(result or {}).get("current_stage"),"stage_seconds":(result or {}).get("stage_seconds",{}),
+                 "verification":(result or {}).get("verification_status"),"passed":(result or {}).get("passed"),
+                 "article":(result or {}).get("article"),"review":(result or {}).get("review"),
+                 "error":(result or {}).get("error")} for cid,cat,state,created,result in cycles]
+        for job in jobs:
+            job["latest_cycles"]=latest
+            if job["state"]=="running" and latest and latest[0]["status"]=="running":
+                job["active_cycle"]=latest[0]
+                if job["error"]=="Research engine busy; awaiting recovery":
+                    job["error"]=None
+        return jobs
 
 def stop(connect):
     with connect() as db:
