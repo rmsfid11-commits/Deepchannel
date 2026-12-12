@@ -97,14 +97,17 @@ def semantic_merge(connect, chat, limit=12):
     if not isinstance(groups,list):raise ValueError("Invalid merge response")
     used=set()
     valid=[]
+    skipped=0
     for g in groups:
         if not isinstance(g,dict):raise ValueError("Invalid group")
         ids=g.get("members"); lesson=g.get("lesson"); scope=g.get("scope")
         if not isinstance(ids,list) or len(ids)<2 or not all(isinstance(i,str) and i in items for i in ids) or len(set(ids))!=len(ids) or used.intersection(ids):
-            raise ValueError("Invalid members")
+            skipped+=1
+            continue
         scopes={items[i]["scope"] for i in ids}
         if not isinstance(lesson,str) or not lesson.strip() or len(lesson)>2000 or not isinstance(scope,str) or (scope!="common" and scopes!={scope}):
-            raise ValueError("Invalid consolidated lesson")
+            skipped+=1
+            continue
         used.update(ids)
         valid.append((sorted(ids),lesson.strip(),scope))
     with connect() as db:
@@ -114,7 +117,7 @@ def semantic_merge(connect, chat, limit=12):
             db.execute("""INSERT INTO editorial_memory_merges(id,lesson,scope,members,usage)
               VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
               (key,lesson,scope,Jsonb(ids),Jsonb(usage)))
-    return {"merged":len(valid),"examined":len(rows),"usage":usage,"state":"candidate"}
+    return {"merged":len(valid),"examined":len(rows),"usage":usage,"state":"candidate","skipped_invalid_groups":skipped}
 
 def review_merge(connect, chat):
     """Review one candidate with a separate model; never delete originals."""
