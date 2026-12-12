@@ -99,20 +99,34 @@ document.getElementById('autoStart').onclick=async()=>{
  }catch(e){status.textContent='중단: '+e.message+' | 연구 '+done+'회, 통과 '+passed+'회, 검수 '+reviewed+'회';}
  finally{autoBusy=false;buttons.forEach(b=>b.disabled=false);}
 };
-</script></html><hr><h2>서버 독립 연구 작업</h2><p>작업은 서버에서 계속 실행됩니다. 브라우저를 닫거나 휴대폰으로 접속해도 진행 상황을 확인할 수 있습니다. 기존 브라우저 기반 연구와 동시에 실행하지 마세요.</p><select id="serverCount"><option value="1">1회 (Claude 교차검증 테스트)</option><option value="10">10회</option><option value="50">50회</option><option value="100">100회</option></select><button id="serverStart">서버 연구 시작</button><button id="serverStop">서버 연구 중단</button><button id="serverRefresh">진행률 새로고침</button><progress id="serverProgress" max="100" value="0"></progress><pre id="serverStatus">상태 확인 중</pre><script>
+</script></html><hr><h2>서버 독립 연구 작업</h2><p>작업은 서버에서 계속 실행됩니다. 브라우저를 닫거나 휴대폰으로 접속해도 진행 상황을 확인할 수 있습니다. 기존 브라우저 기반 연구와 동시에 실행하지 마세요.</p><select id="serverCount"><option value="1">1회 (Claude 교차검증 테스트)</option><option value="10">10회</option><option value="50">50회</option><option value="100">100회</option></select><button id="serverStart">서버 연구 시작</button><button id="serverStop">서버 연구 중단</button><button id="serverRefresh">진행률 새로고침</button><progress id="serverProgress" max="100" value="0"></progress><pre id="serverStatus">상태 확인 중</pre><p id="serverStage" role="status"></p><details open><summary>최근 연구 기사 보기</summary><div id="serverArticles"></div></details><script>
 async function serverJobs(action,count){
  const opts=action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,count})}:{};
  const r=await fetch('/editor-jobs',opts),d=await r.json();
  if(!r.ok)throw Error(d.error||r.status);
  return d;
 }
+const stageNames={source_search:'근거 검색',memory_retrieval:'기억 검색',draft_generation:'GPT 초안 작성',independent_review:'GPT 자체 검토',claude_review:'Claude 독립 검증',evidence_revision:'근거 기반 수정',database_commit:'DB 저장'};
 async function serverRefresh(){
  try{
- const d=await serverJobs(),j=d.jobs[0];
- const status=document.getElementById('serverStatus'),p=document.getElementById('serverProgress');
+ const d=await serverJobs(),j=d.jobs[0],status=document.getElementById('serverStatus'),p=document.getElementById('serverProgress'),stage=document.getElementById('serverStage'),container=document.getElementById('serverArticles');
  if(!j){status.textContent='아직 서버 작업 없음';p.value=0;return}
  p.max=j.total;p.value=j.completed+j.failed;
  status.textContent='작업 #'+j.id+' | '+j.state+' | '+(j.completed+j.failed)+'/'+j.total+' 처리 | 연구 완료 '+j.completed+' | 통과 '+j.passed+' | 실패 '+j.failed+' | 재시도 '+j.attempts+(j.error?' | 최근 오류 '+j.error:'');
+ const active=j.active_cycle;
+ stage.textContent=active?'진행 중: 연구 #'+active.id+' · '+(stageNames[active.stage]||active.stage||'시작 중'):j.state==='finished'?'작업 완료':j.error?'대기/복구: '+j.error:'연구 대기 중';
+ if(active&&active.stage_seconds)stage.textContent+=' | 이전 단계 '+Object.values(active.stage_seconds).reduce((a,v)=>a+(Number(v)||0),0).toFixed(1)+'초';
+ container.replaceChildren();
+ for(const c of (j.latest_cycles||[]).filter(x=>x.article).slice(0,8)){
+  const card=document.createElement('details');card.style.cssText='padding:12px;margin:10px 0;background:white;border-radius:9px;border:1px solid #ddd';
+  const heading=document.createElement('summary');heading.textContent='#'+c.id+' '+c.article.title+' · '+(c.verification||c.status)+(c.passed===true?' · 통과':c.passed===false?' · 미통과':'');card.append(heading);
+  for(const field of ['summary','body']){const el=document.createElement(field==='body'?'pre':'p');el.textContent=c.article[field]||'';el.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px;overflow:auto';card.append(el)}
+  if(c.article.source){const link=document.createElement('a');link.href=c.article.source;link.target='_blank';link.rel='noopener noreferrer';link.textContent='대표 논문 DOI';card.append(link)}
+  if(c.review){const rev=document.createElement('details'),label=document.createElement('summary'),pre=document.createElement('pre');label.textContent='Claude 검증 상세';pre.textContent=JSON.stringify(c.review,null,2);pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto';rev.append(label,pre);card.append(rev)}
+  if(c.stage_seconds){const t=document.createElement('p');t.textContent='단계별 소요: '+Object.entries(c.stage_seconds).map(([k,v])=>(stageNames[k]||k)+' '+v+'초').join(' / ');card.append(t)}
+  container.append(card);
+ }
+ if(!container.children.length)container.textContent='표시할 연구 기사가 없습니다.';
  }catch(e){document.getElementById('serverStatus').textContent='상태 조회 실패: '+e.message}
 }
 document.getElementById('serverStart').onclick=async()=>{try{await serverJobs('start',Number(document.getElementById('serverCount').value));await serverRefresh()}catch(e){alert(e.message)}};
