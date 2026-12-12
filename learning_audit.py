@@ -141,4 +141,4 @@ def fresh_status(connect):
             half=z*math.sqrt(rate*(1-rate)/decisive+z*z/(4*decisive**2))/den
             ci=[max(0,center-half),min(1,center+half)]
         cohorts.append(dict(cohort=c,total=n,completed=d,A=a,B=b,tie=t,p=p,decisive_win_rate=rate,win_rate_ci95=ci,tie_rate=t/d if d else None))
-    return {"cohorts":cohorts}
+    return {"cohorts":cohorts,"expected_tasks":24}
