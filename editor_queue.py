@@ -66,6 +66,8 @@ def tick(connect):
 
 def start(connect):
     def loop():
+        # Do not compete with Gunicorn startup and Render port health checks.
+        time.sleep(60)
         while True:
             try:
                 worked=tick(connect)
