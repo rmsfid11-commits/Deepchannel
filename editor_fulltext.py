@@ -64,6 +64,25 @@ def fetch_open_fulltext(ref):
         logging.info("Full text unavailable for %s: %s",doi,type(exc).__name__)
         return None
 
+def search_open_fulltext_candidates(query,limit=8):
+    """Find DOI-bearing, openly accessible PMC articles before the editorial draft."""
+    params=urllib.parse.urlencode({"query":query+" AND OPEN_ACCESS:Y AND IN_PMC:Y AND HAS_ABSTRACT:Y",
+                                   "format":"json","resultType":"core","pageSize":min(limit,20)})
+    try:
+        with urllib.request.urlopen(EUROPE_PMC+"/search?"+params,timeout=20) as response:
+            records=json.load(response).get("resultList",{}).get("result",[])
+        candidates=[]
+        for item in records:
+            doi=(item.get("doi") or "").strip()
+            abstract=re.sub(r"<[^>]+>"," ",item.get("abstractText") or "").strip()
+            if doi and len(abstract)>=100 and item.get("pmcid"):
+                candidates.append({"title":item.get("title") or "", "url":"https://doi.org/"+doi,
+                                   "abstract":abstract[:3500]})
+        return candidates
+    except (OSError,ValueError,KeyError) as exc:
+        logging.warning("Europe PMC open access discovery unavailable: %s",type(exc).__name__)
+        return []
+
 def enrich_fulltexts(refs):
     enriched=[]
     for ref in refs:
