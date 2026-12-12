@@ -381,3 +381,27 @@ def editor_autonomous_step():
         return jsonify(editor_engine.editor_memory.review_merge(library_db,editor_engine.chat))
     except RuntimeError as e:return jsonify(error=str(e)),502
     except Exception as e:return jsonify(error=type(e).__name__),502
+
+# Persistent server-side research queue. Worker owns a DB session advisory lock.
+import editor_queue
+@app.route('/editor-jobs',methods=['GET','POST'])
+def editor_jobs():
+    try:
+        if request.method=='GET':
+            return jsonify(jobs=editor_queue.status(library_db))
+        if request.headers.get('Origin')!='https://deepchannel.onrender.com':
+            return jsonify(error='Origin rejected'),403
+        payload=request.get_json(silent=True) or {}
+        if payload.get('action')=='start':
+            return jsonify(id=editor_queue.enqueue(library_db,payload.get('count')))
+        if payload.get('action')=='stop':
+            editor_queue.stop(library_db)
+            return jsonify(stopped=True)
+        return jsonify(error='Invalid action'),400
+    except ValueError as exc:
+        return jsonify(error=str(exc)),409
+    except Exception as exc:
+        return jsonify(error=type(exc).__name__),502
+
+if os.getenv('EDITOR_QUEUE_WORKER','1')=='1':
+    editor_queue.start(library_db)
