@@ -79,6 +79,15 @@ def run(connect,publish=False):
         db.execute("UPDATE editorial_cycles SET status='interrupted' WHERE status='running'")
         n=db.execute("SELECT count(*) FROM editorial_cycles").fetchone()[0]
         cat,query=TOPICS[n%len(TOPICS)]
+        # Every fourth cycle targets a measured weakness; retain broad coverage.
+        if n%4==3 and db.execute("SELECT to_regclass('public.learning_fresh')").fetchone()[0]:
+            weak=db.execute("""SELECT category FROM learning_fresh
+              WHERE cohort=(SELECT max(cohort) FROM learning_fresh) AND result IS NOT NULL
+              GROUP BY category HAVING count(*)>=2
+              ORDER BY avg(CASE result->>'winner' WHEN 'B' THEN 1.0 WHEN 'tie' THEN 0.5 ELSE 0.0 END),category LIMIT 1""").fetchone()
+            if weak:
+                cat,query=next((t for t in TOPICS if t[0]==weak[0]),(cat,query))
+                query+=" evidence gaps practical limitations"
         day=datetime.now(timezone(timedelta(hours=9))).date()
         if publish and db.execute("SELECT 1 FROM lifeos_editions WHERE day=%s",(day,)).fetchone(): raise RuntimeError("Edition already exists")
         prior=db.execute("SELECT result->'lessons' FROM editorial_cycles WHERE category=%s AND status='completed' ORDER BY id DESC",(cat,)).fetchall()
