@@ -339,13 +339,28 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             result["unresolved_issues"]=[i for i in review.get("issues",[]) if not isinstance(i,dict) or i.get("severity")!="editorial"] if result["verification_status"]=="unresolved" else []
             result["editorial_suggestions"]=[i for i in review.get("issues",[]) if isinstance(i,dict) and i.get("severity")=="editorial"]
         else:
-            result["verification_status"]="legacy_gpt_only"
+            # A missing independent reviewer is never a publication approval.
+            result["verification_status"]="reviewer_unavailable"
+            result["unresolved_issues"]=[{"severity":"critical","detail":"Independent Claude review unavailable"}]
+            result["editorial_suggestions"]=[]
         result["review"]=review
         scores=review.get("scores",{})
         lessons=review.get("lessons",[])
         if not isinstance(scores,dict) or not all(type(scores.get(k)) is int and 1<=scores[k]<=5 for k in METRICS) or not isinstance(lessons,list) or len(lessons)!=3 or not all(isinstance(x,str) and x.strip() for x in lessons): raise RuntimeError("Invalid review: scores or three lessons failed validation")
-        passed=review.get("supported") is True and review.get("on_topic") is True and min(scores[k] for k in METRICS)>=3 and result["verification_status"]!="unresolved"
+        passed=review.get("supported") is True and review.get("on_topic") is True and min(scores[k] for k in METRICS)>=3 and result["verification_status"]=="accepted"
         result["lessons"]=lessons
+        result["quality_metrics"]={
+            "review_rounds":len(result.get("review_history",[])),
+            "open_critical":sum(1 for i in result.get("unresolved_issues",[]) if isinstance(i,dict) and i.get("severity")=="critical"),
+            "open_caution":sum(1 for i in result.get("unresolved_issues",[]) if isinstance(i,dict) and i.get("severity")=="caution"),
+            "editorial_suggestions":len(result.get("editorial_suggestions",[])),
+            "openai_calls":len(result.get("usage",[])),
+            "claude_calls":len(result.get("review_history",[])),
+            "openai_input_tokens":sum(u.get("prompt_tokens",0) for u in result.get("usage",[]) if isinstance(u,dict)),
+            "openai_output_tokens":sum(u.get("completion_tokens",0) for u in result.get("usage",[]) if isinstance(u,dict)),
+            "claude_input_tokens":sum(h.get("usage",{}).get("input_tokens",0) for h in result.get("review_history",[]) if isinstance(h,dict)),
+            "claude_output_tokens":sum(h.get("usage",{}).get("output_tokens",0) for h in result.get("review_history",[]) if isinstance(h,dict)),
+        }
         result["passed"]=passed
         result["archive_state"]="candidate" if passed else "needs_revision"
         result["published"]=False
