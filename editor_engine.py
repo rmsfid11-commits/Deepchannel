@@ -86,9 +86,30 @@ CLAUDE_REVIEW_SCHEMA={"type":"object","additionalProperties":False,"properties":
     "properties":{"claim":{"type":"string"},"type":{"type":"string","enum":["EVIDENCE","INFERENCE","HYPOTHESIS"]},
                   "source":{"type":"string"},"quote":{"type":"string"}},
     "required":["claim","type","source","quote"]}},
-  "issues":{"type":"array","items":{"type":"string"}},
+  "issues":{"type":"array","items":{"type":"object","additionalProperties":False,"properties":{"severity":{"type":"string","enum":["critical","caution","editorial"]},"detail":{"type":"string"}},"required":["severity","detail"]}},
   "lessons":{"type":"array","items":{"type":"string"}}},
   "required":["scores","supported","on_topic","claims","issues","lessons"]}
+
+def normalized_review_issues(issues):
+    """Normalize current structured findings and old prefixed strings; fail closed on ambiguity."""
+    normalized=[]
+    if not isinstance(issues,list):
+        return [{"severity":"critical","detail":"Invalid reviewer issues format"}]
+    for issue in issues:
+        if isinstance(issue,dict):
+            severity=issue.get("severity")
+            detail=issue.get("detail")
+            if severity not in ("critical","caution","editorial") or not isinstance(detail,str) or not detail.strip():
+                normalized.append({"severity":"critical","detail":"Malformed reviewer finding: "+str(issue)[:300]})
+            else:
+                normalized.append({"severity":severity,"detail":detail.strip()})
+        elif isinstance(issue,str) and issue.strip():
+            match=re.match(r"^\\s*(critical|caution|editorial)\\s*:\\s*(.+)$",issue,re.I|re.S)
+            normalized.append({"severity":match.group(1).lower() if match else "critical",
+                               "detail":match.group(2).strip() if match else issue.strip()})
+        else:
+            normalized.append({"severity":"critical","detail":"Empty or invalid reviewer finding"})
+    return normalized
 
 class ClaudePermanentError(RuntimeError):
     """A permanent provider error must not trigger full-cycle retries."""
@@ -162,9 +183,8 @@ def validate_claude_review(review,refs):
     if not isinstance(claims,list) or not claims:
         return False
     abstracts={r["url"]:normalize_quote(r["abstract"]) for r in refs}
-    issues=review.setdefault("issues",[])
-    if not isinstance(issues,list):
-        return False
+    issues=normalized_review_issues(review.get("issues",[]))
+    review["issues"]=issues
     evidence_valid=True
     for claim in claims:
         if not isinstance(claim,dict) or claim.get("type") not in ("EVIDENCE","INFERENCE","HYPOTHESIS"):
@@ -179,8 +199,7 @@ def validate_claude_review(review,refs):
     lessons=review.get("lessons")
     if not isinstance(lessons,list) or len(lessons)!=3 or not all(isinstance(v,str) and v.strip() for v in lessons):
         return False
-    # Conservative publication gate: unresolved reviewer issues require further
-    # revision or human triage. A high score alone must not override them.
+    # Fail closed on substantive findings; optional editorial notes do not block.
     for issue in issues:
         if not isinstance(issue,dict) or issue.get("severity") not in ("critical","caution","editorial") or not isinstance(issue.get("detail"),str) or not issue["detail"].strip():
             return False
@@ -315,7 +334,7 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
                 if revision==2:
                     break
                 stage("evidence_revision")
-                revised,revision_usage=chat("너는 과학 기사 교열자다. 독립 검수의 구체적인 오류만 바로잡아라. 국가·연구대상·표본수·수치·인과관계·개입 효과 중 초록에 없는 한정어는 삭제하거나 확인 불가로 명시하라. 핵심 주장의 일부만 근거가 있으면 문장 전체를 근거 범위로 좁혀라. 검증되지 않은 가설은 가설이라고 명시하고, 확인할 수 없는 주장은 삭제하라. 제공된 초록만 활용하고 새로운 논문이나 인용문을 만들어내지 마라. JSON title,summary,body,source를 반환하라. source는 원래 article.source를 정확히 유지하라.",{"article":article,"sources":refs,"review":independent,"revision":revision+1})
+                revised,revision_usage=chat("너는 과학 기사 교열자다. 독립 검수의 critical/caution 오류를 먼저 바로잡아라. editorial은 사실 오류가 아니라면 선택적으로 반영하라. 초록에 없는 인과 효과나 개입 효과를 만들지 말고, 비교 가능한 연구가 아니면 억지 비교 대신 각 연구의 별개 질문과 한계를 명시하라. 국가·연구대상·표본수·수치·인과관계·개입 효과 중 초록에 없는 한정어는 삭제하거나 확인 불가로 명시하라. 핵심 주장의 일부만 근거가 있으면 문장 전체를 근거 범위로 좁혀라. 검증되지 않은 가설은 가설이라고 명시하고, 확인할 수 없는 주장은 삭제하라. 제공된 초록만 활용하고 새로운 논문이나 인용문을 만들어내지 마라. JSON title,summary,body,source를 반환하라. source는 원래 article.source를 정확히 유지하라.",{"article":article,"sources":refs,"review":independent,"revision":revision+1})
                 result["usage"].append(revision_usage)
                 # Preserve verified article provenance instead of trusting rewritten metadata.
                 allowed_sources={x["url"] for x in refs}
@@ -335,9 +354,10 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
                 result["article"]=article
                 stage("revision_checkpoint")
             review=result["review"]
+            review["issues"]=normalized_review_issues(review.get("issues",[]))
             result["verification_status"]="accepted" if validate_claude_review(review,refs) else "unresolved"
-            result["unresolved_issues"]=[i for i in review.get("issues",[]) if not isinstance(i,dict) or i.get("severity")!="editorial"] if result["verification_status"]=="unresolved" else []
-            result["editorial_suggestions"]=[i for i in review.get("issues",[]) if isinstance(i,dict) and i.get("severity")=="editorial"]
+            result["unresolved_issues"]=[i for i in review.get("issues",[]) if i["severity"]!="editorial"] if result["verification_status"]=="unresolved" else []
+            result["editorial_suggestions"]=[i for i in review.get("issues",[]) if i["severity"]=="editorial"]
         else:
             # A missing independent reviewer is never a publication approval.
             result["verification_status"]="reviewer_unavailable"
