@@ -1,0 +1,38 @@
+"""Run with: python -m unittest discover -s tests -p 'test_editor_quality.py'."""
+import unittest
+import editor_engine as engine
+
+class QualityGateTests(unittest.TestCase):
+    def setUp(self):
+        self.refs=[{"title":"Study","url":"https://doi.org/10.1234/example",
+                    "abstract":"A sample of participants completed a questionnaire about their experience and reported outcomes. The study reports associations, not intervention effects."}]
+    def review(self,issues):
+        return {"scores":{k:3 for k in engine.METRICS},
+                "supported":True,"on_topic":True,
+                "claims":[{"claim":"Reported association","type":"EVIDENCE",
+                           "source":self.refs[0]["url"],
+                           "quote":"The study reports associations, not intervention effects."}],
+                "issues":issues,"lessons":["a","b","c"]}
+    def test_severity_normalization(self):
+        items=engine.normalized_review_issues(["critical: wrong claim","caution: unclear measure","editorial: style"])
+        self.assertEqual([i["severity"] for i in items],["critical","caution","editorial"])
+    def test_unprefixed_legacy_fails_closed(self):
+        self.assertEqual(engine.normalized_review_issues(["unknown issue"])[0]["severity"],"critical")
+    def test_editorial_only_does_not_block(self):
+        self.assertTrue(engine.validate_claude_review(self.review([{"severity":"editorial","detail":"Style"}]),self.refs))
+    def test_caution_blocks(self):
+        self.assertFalse(engine.validate_claude_review(self.review([{"severity":"caution","detail":"Unclear scale"}]),self.refs))
+    def test_invalid_quote_blocks(self):
+        review=self.review([])
+        review["claims"][0]["quote"]="This fabricated sentence is not present in the abstract."
+        self.assertFalse(engine.validate_claude_review(review,self.refs))
+    def test_evidence_brief_scope(self):
+        brief=engine.research_evidence_brief(self.refs)[0]
+        self.assertEqual(brief["evidence_scope"],"abstract_only")
+        self.assertEqual(brief["doi_url"],self.refs[0]["url"])
+    def test_counts(self):
+        self.assertEqual(engine.review_issue_counts(self.review(["critical: A","caution: B","editorial: C"])),
+                         {"critical":1,"caution":1,"editorial":1})
+
+if __name__=="__main__":
+    unittest.main()
