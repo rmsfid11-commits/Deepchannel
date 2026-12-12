@@ -66,7 +66,16 @@ def sources(query,seen=None):
                 add(x.get("title"),x.get("doi"),re.sub("<[^>]+>"," ",x.get("abstractText") or ""))
         except Exception:
             pass
-    return sorted(refs.values(),key=lambda x:x['url'].lower() in seen)[:5]
+    # Require topical evidence before drafting; novelty never outranks relevance.
+    core=query.split(" systematic review")[0].split(" longitudinal evidence")[0].split(" limitations replication")[0].split(" practical intervention")[0].split(" cross cultural evidence")[0].split(" recent advances")[0]
+    core=core.replace(" evidence gaps practical limitations","")
+    terms=[t for t in re.findall(r"[a-z]{4,}",core.lower()) if t not in {"with","from","about","study","research","evidence","practical","limitations","recent"}]
+    def relevance(ref):
+        title=ref["title"].lower()
+        abstract=ref["abstract"].lower()
+        return sum(3 if t in title else 1 if t in abstract else 0 for t in terms)
+    ranked=sorted(refs.values(),key=lambda x:(-relevance(x),x["url"].lower() in seen))
+    return [x for x in ranked if relevance(x)>=2][:5]
 
 REVIEW_SCHEMA={"type":"object","additionalProperties":False,"properties":{"scores":{"type":"object","additionalProperties":False,"properties":{k:{"type":"integer"} for k in METRICS},"required":METRICS},"supported":{"type":"boolean"},"on_topic":{"type":"boolean"},"issues":{"type":"array","items":{"type":"string"}},"lessons":{"type":"array","items":{"type":"string"}}},"required":["scores","supported","on_topic","issues","lessons"]}
 
@@ -94,12 +103,12 @@ def run(connect,publish=False):
         seen={x[0].lower() for x in db.execute("SELECT DISTINCT s->>'url' FROM editorial_cycles CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(result->'sources')='array' THEN result->'sources' ELSE '[]'::jsonb END) s WHERE status='completed'").fetchall() if x[0]}
         query += [' systematic review',' longitudinal evidence',' limitations replication',' practical intervention',' cross cultural evidence',' recent advances'][(n//len(TOPICS))%6]
         cid=db.execute("INSERT INTO editorial_cycles(category,status) VALUES (%s,'running') RETURNING id",(cat,)).fetchone()[0]
-    result={"engine_version":"1.3","writer_model":"gpt-4.1-mini","review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
+    result={"engine_version":"1.4","writer_model":"gpt-4.1-mini","review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
     try:
         refs=sources(query,seen)
         result['query']=query
         result['new_sources']=sum(x['url'].lower() not in seen for x in refs)
-        if not refs: raise RuntimeError("No abstracts available")
+        if len(refs)<2: raise RuntimeError("Insufficient on-topic abstracts")
         result["sources"]=refs
         with connect() as db:
             editor_memory.backfill(db)
