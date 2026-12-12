@@ -281,14 +281,20 @@ def _run_locked(connect,publish=False,job_id=None):
         if os.getenv("ANTHROPIC_API_KEY"):
             # Claude is the publication gate. A missing/invalid response never falls back to self-review.
             result["gpt_review"]=review
-            result["review_history"]=[]
-            stage("review_checkpoint")
-            for revision in range(3):
+            history=result.get("review_history",[]) if can_resume else []
+            result["review_history"]=history
+            if not can_resume: stage("review_checkpoint")
+            # Continue after the last persisted revision instead of repeating prior paid reviews.
+            start_round=len(history) if result.get("current_stage")=="revision_checkpoint" else max(0,len(history)-1)
+            if start_round>=3: start_round=2
+            for revision in range(start_round,3):
                 stage("claude_review")
                 independent,claude_usage,claude_model=claude_review(article,refs,cat,query)
+                result["review_history"]=[h for h in result["review_history"] if h.get("round")!=revision]
                 result["review_history"].append({"round":revision,"review":independent,"usage":claude_usage})
                 result["review_model"]=claude_model
                 result["review"]=independent
+                stage("claude_checkpoint")
                 if validate_claude_review(independent,refs):
                     break
                 if revision==2:
