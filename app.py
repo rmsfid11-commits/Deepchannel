@@ -382,6 +382,34 @@ def editor_autonomous_step():
     except RuntimeError as e:return jsonify(error=str(e)),502
     except Exception as e:return jsonify(error=type(e).__name__),502
 
+
+@app.get('/editor-claude-health')
+def editor_claude_health():
+    """One minimal paid API request, admin-only; never expose credentials."""
+    from flask import g
+    if g.lifeos_role!='admin':
+        return jsonify(error='Admin only'),403
+    if not os.getenv('ANTHROPIC_API_KEY'):
+        return jsonify(ok=False,error='ANTHROPIC_API_KEY missing'),503
+    import time
+    started=time.monotonic()
+    try:
+        model=os.getenv('ANTHROPIC_REVIEW_MODEL','claude-sonnet-4-5')
+        payload={'model':model,'max_tokens':24,'messages':[{'role':'user','content':'Reply with OK only.'}]}
+        req=urllib.request.Request('https://api.anthropic.com/v1/messages',
+          data=json.dumps(payload).encode(),headers={'x-api-key':os.environ['ANTHROPIC_API_KEY'],
+          'anthropic-version':'2023-06-01','content-type':'application/json'})
+        with urllib.request.urlopen(req,timeout=20) as response:
+            data=json.load(response)
+        return jsonify(ok=True,model=data.get('model',model),elapsed_seconds=round(time.monotonic()-started,2),
+          output_tokens=data.get('usage',{}).get('output_tokens'))
+    except urllib.error.HTTPError as exc:
+        app.logger.warning('Claude health failed: HTTP %s',exc.code)
+        return jsonify(ok=False,http_status=exc.code,error='Claude API rejected request'),502
+    except Exception as exc:
+        app.logger.warning('Claude health failed: %s',type(exc).__name__)
+        return jsonify(ok=False,error=type(exc).__name__),502
+
 # Persistent server-side research queue. Worker owns a DB session advisory lock.
 import editor_queue
 @app.route('/editor-jobs',methods=['GET','POST'])
