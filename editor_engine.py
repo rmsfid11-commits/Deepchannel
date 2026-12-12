@@ -1,7 +1,7 @@
 import editor_memory
 """Single-cycle editorial engine. Run manually or via authenticated application route."""
 import os,json,re,time,logging,unicodedata,urllib.request,urllib.parse
-from editor_fulltext import fetch_open_fulltext, enrich_fulltexts
+from editor_fulltext import fetch_open_fulltext, enrich_fulltexts, search_open_fulltext_candidates
 from datetime import datetime,timezone,timedelta
 from psycopg.types.json import Jsonb
 
@@ -304,10 +304,15 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             result['new_sources']=sum(x['url'].lower() not in seen for x in refs)
             if len(refs)<2: raise RuntimeError("Insufficient on-topic abstracts")
             stage("fulltext_retrieval")
-            refs=enrich_fulltexts(refs[:3])
+            # Try direct OA discovery first; abstract-only search is not enough for a full-text gate.
+            oa_candidates=search_open_fulltext_candidates(query,limit=8)
+            ordered=oa_candidates+[r for r in refs if r["url"].lower() not in {x["url"].lower() for x in oa_candidates}]
+            refs=enrich_fulltexts(ordered[:8])
             result["fulltext_count"]=sum(r.get("evidence_scope")=="full_text" for r in refs)
+            result["fulltext_search_candidates"]=len(oa_candidates)
             if result["fulltext_count"]==0:
-                raise RuntimeError("No verified open full text available; full-text research cannot proceed")
+                raise RuntimeError("No verified open full text after open-access discovery; research held")
+            refs=sorted(refs,key=lambda x:x.get("evidence_scope")!="full_text")[:5]
             result["sources"]=refs
             result["evidence_brief"]=research_evidence_brief(refs)
             stage("memory_retrieval")
