@@ -90,10 +90,11 @@ def claude_review(article,refs,category,query):
       "Flag any unsupported factual claim, misrepresented inference, or hypothesis asserted as fact. "
       "Assess topic fit and scores 1-5 for accuracy, depth, narrative, originality, utility, readability. "
       "A familiar conclusion supported by strong evidence is acceptable. "
+      "Audit 3 to 6 central claims only. Keep quotes short and exact, and return valid JSON with no markdown or trailing commentary. "
       "Return keys scores (object), supported (boolean), on_topic (boolean), "
       "claims (array of objects with claim,type,source,quote), issues (array of strings), "
       "lessons (array of exactly three strings).")
-    payload={"model":model,"max_tokens":2400,"system":instructions,
+    payload={"model":model,"max_tokens":5000,"system":instructions,
       "messages":[{"role":"user","content":json.dumps({"article":article,"sources":refs,"category":category,"query":query},ensure_ascii=False)}]}
     req=urllib.request.Request("https://api.anthropic.com/v1/messages",
       data=json.dumps(payload).encode(),headers={"x-api-key":os.environ["ANTHROPIC_API_KEY"],
@@ -113,7 +114,11 @@ def claude_review(article,refs,category,query):
     raw="".join(p.get("text","") for p in response.get("content",[]) if p.get("type")=="text").strip()
     if raw.startswith("```"):
         raw=raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    review=json.loads(raw)
+    try:
+        review=json.loads(raw)
+    except json.JSONDecodeError as exc:
+        logging.error("Claude returned invalid JSON: model=%s stop_reason=%s chars=%s line=%s column=%s",model,response.get("stop_reason"),len(raw),exc.lineno,exc.colno)
+        raise RuntimeError("Claude invalid JSON (stop_reason=%s, line=%s, column=%s)"%(response.get("stop_reason"),exc.lineno,exc.colno)) from None
     return review,response.get("usage",{}),model
 
 def validate_claude_review(review,refs):
