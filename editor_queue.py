@@ -12,7 +12,7 @@ def init(db):
     db.execute("ALTER TABLE editor_jobs ADD COLUMN IF NOT EXISTS recovery_test boolean NOT NULL DEFAULT false")
 
 def enqueue(connect,n,recovery_test=False):
-    if type(n) is not int or n not in (1,10,50,100):raise ValueError("Invalid count")
+    if type(n) is not int or n not in (1,10,20,50,100):raise ValueError("Invalid count")
     with connect() as db:
         init(db)
         db.execute("SELECT pg_advisory_xact_lock(812741)")
