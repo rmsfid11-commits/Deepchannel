@@ -98,7 +98,18 @@ def claude_review(article,refs,category,query):
     req=urllib.request.Request("https://api.anthropic.com/v1/messages",
       data=json.dumps(payload).encode(),headers={"x-api-key":os.environ["ANTHROPIC_API_KEY"],
       "anthropic-version":"2023-06-01","content-type":"application/json"})
-    with urllib.request.urlopen(req,timeout=75) as res: response=json.load(res)
+    try:
+        with urllib.request.urlopen(req,timeout=75) as res: response=json.load(res)
+    except urllib.error.HTTPError as exc:
+        try:
+            detail=json.loads(exc.read(4096).decode("utf-8","replace")).get("error",{})
+            category=str(detail.get("type","unknown"))[:80]
+            explanation=str(detail.get("message","unknown"))[:300]
+            explanation=re.sub(r"sk-ant-[A-Za-z0-9_-]+","[redacted]",explanation)
+        except Exception:
+            category,explanation="unknown","Unreadable provider error"
+        logging.error("Claude reviewer API HTTP %s: %s / %s",exc.code,category,explanation)
+        raise RuntimeError("Claude API HTTP %s: %s / %s"%(exc.code,category,explanation)) from None
     raw="".join(p.get("text","") for p in response.get("content",[]) if p.get("type")=="text").strip()
     if raw.startswith("```"):
         raw=raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
