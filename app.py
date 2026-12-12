@@ -270,3 +270,22 @@ def research_run():
         with library_db() as db:db.execute("INSERT INTO lifeos_research VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(day,p['idx'],Jsonb(report)))
         return jsonify(report=report)
     except Exception:return jsonify(error='연구 실행 실패'),502
+
+# Editorial engine: one bounded cycle per explicit request.
+import editor_engine
+@app.get('/editor-engine')
+def editor_engine_status():
+    try:
+        with library_db() as db:
+            editor_engine.init(db)
+            rows=db.execute("SELECT id,category,status,result FROM editorial_cycles ORDER BY id DESC LIMIT 100").fetchall()
+            return jsonify(items=[{'id':i,'category':c,'status':s,'result':v} for i,c,s,v in rows])
+    except Exception:return jsonify(error='Engine database unavailable'),503
+
+@app.post('/editor-engine')
+def editor_engine_run():
+    if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
+    p=request.get_json(silent=True)
+    if not isinstance(p,dict) or type(p.get('publish',False)) is not bool:return jsonify(error='Invalid request'),400
+    try:return jsonify(editor_engine.run(library_db,p.get('publish',False)))
+    except Exception as e:return jsonify(error=str(e) if isinstance(e,RuntimeError) else type(e).__name__),502
