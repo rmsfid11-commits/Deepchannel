@@ -37,6 +37,7 @@ def remember(db, category, cycle_id, lessons):
 
 def backfill(db):
     init(db)
+    db.execute("CREATE INDEX IF NOT EXISTS editorial_memory_evidence_gin ON editorial_memory USING gin(evidence jsonb_path_ops)")
     for cid,category,lessons in db.execute("""SELECT id,category,result->'lessons'
       FROM editorial_cycles c WHERE status='completed' AND result->>'passed'='true' AND NOT EXISTS (SELECT 1 FROM editorial_memory m WHERE m.evidence @> jsonb_build_array(c.id)) ORDER BY c.id""").fetchall():
         if isinstance(lessons,list):remember(db,category,cid,lessons)
@@ -97,7 +98,10 @@ def semantic_merge(connect, chat, limit=12):
           LEFT JOIN editorial_merge_checks c ON c.memory_id=m.id
           WHERE m.state IN ('candidate','verified') AND NOT EXISTS (
             SELECT 1 FROM editorial_memory_merges g WHERE g.state IN ('candidate','verified') AND g.members ? m.id)
-          ORDER BY c.checked_at NULLS FIRST,m.created,m.id LIMIT %s""",(limit,)).fetchall()
+          ORDER BY c.checked_at NULLS FIRST,m.created,m.id LIMIT 200""").fetchall()
+        if rows:
+            anchor=rows[0]
+            rows=[anchor]+sorted(rows[1:],key=lambda row:(row[2]==anchor[2],similarity(anchor[1],row[1])),reverse=True)[:limit-1]
     if len(rows)<2:return {"merged":0,"examined":len(rows)}
     items={i:{"lesson":s,"scope":c} for i,s,c in rows}
     schema={"type":"object","additionalProperties":False,"properties":{"groups":{"type":"array","items":{"type":"object","additionalProperties":False,"properties":{"members":{"type":"array","items":{"type":"string","enum":list(items)}},"lesson":{"type":"string"},"scope":{"type":"string","enum":sorted({v["scope"] for v in items.values()}|{"common"})}},"required":["members","lesson","scope"]}}},"required":["groups"]}
@@ -131,7 +135,7 @@ def semantic_merge(connect, chat, limit=12):
               (key,lesson,scope,Jsonb(ids),Jsonb(usage))).rowcount
         for mid,_,_ in rows:
             db.execute("INSERT INTO editorial_merge_checks(memory_id) VALUES (%s) ON CONFLICT(memory_id) DO UPDATE SET checked_at=now()",(mid,))
-    return {"merged":inserted,"examined":len(rows),"usage":usage,"state":"candidate","skipped_invalid_groups":skipped}
+    return {"merged":inserted,"examined":len(rows),"examined_ids":list(items),"usage":usage,"state":"candidate","skipped_invalid_groups":skipped}
 
 def review_merge(connect, chat):
     """Review one candidate with a separate model; never delete originals."""
