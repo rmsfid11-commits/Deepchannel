@@ -322,3 +322,30 @@ def learning_audit_run():
 @app.get('/learning-lab')
 def learning_lab():
     return app.send_static_file('learning-lab.html')
+
+
+@app.get('/editor-memory')
+def editor_memory_status():
+    try:
+        with library_db() as db:
+            editor_engine.init(db)
+            editor_engine.editor_memory.init(db)
+            rows=db.execute("SELECT scope,state,count(*) FROM editorial_memory GROUP BY scope,state").fetchall()
+            exists=db.execute("SELECT to_regclass('public.editorial_memory_merges')").fetchone()[0]
+            merges=db.execute("SELECT id,lesson,scope,members,state FROM editorial_memory_merges ORDER BY created DESC LIMIT 100").fetchall() if exists else []
+            return jsonify(counts=[dict(scope=s,state=t,count=n) for s,t,n in rows],merges=[dict(id=i,lesson=l,scope=s,members=m,state=t) for i,l,s,m,t in merges])
+    except Exception:return jsonify(error='Memory database unavailable'),503
+
+@app.post('/editor-memory')
+def editor_memory_run():
+    if request.headers.get('Origin')!='https://deepchannel.onrender.com':return jsonify(error='Origin rejected'),403
+    p=request.get_json(silent=True)
+    if not isinstance(p,dict) or p.get('action') not in ('backfill','merge'):return jsonify(error='Invalid action'),400
+    try:
+        with library_db() as db:
+            editor_engine.init(db)
+            editor_engine.editor_memory.backfill(db)
+            count=db.execute("SELECT count(*) FROM editorial_memory").fetchone()[0]
+        if p['action']=='backfill':return jsonify(count=count)
+        return jsonify(editor_engine.editor_memory.semantic_merge(library_db,editor_engine.chat))
+    except Exception as e:return jsonify(error=type(e).__name__),502
