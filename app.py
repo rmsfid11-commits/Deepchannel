@@ -8,8 +8,15 @@ def auth():
     p=os.getenv('APP_PASSWORD')
     a=request.authorization
     if not p:return Response('APP_PASSWORD required',503)
-    if not a or not hmac.compare_digest((a.username or '').encode(),b'admin') or not hmac.compare_digest((a.password or '').encode(),p.encode()):
+    admin=bool(a and hmac.compare_digest((a.username or '').encode(),b'admin') and hmac.compare_digest((a.password or '').encode(),p.encode()))
+    reader_password=os.getenv('READER_PASSWORD')
+    reader=bool(a and reader_password and hmac.compare_digest((a.username or '').encode(),b'reader') and hmac.compare_digest((a.password or '').encode(),reader_password.encode()))
+    if not admin and not reader:
         return Response('Login required',401,{'WWW-Authenticate':'Basic realm="DeepChannel"'})
+    if reader and not admin and not (request.method in ('GET','HEAD') and (request.path in ('/','/editions','/session-role') or re.fullmatch(r'/article-image/\\d{4}-\\d{2}-\\d{2}/\\d+',request.path))):
+        return jsonify(error='관리자 전용 기능입니다.'),403
+    from flask import g
+    g.lifeos_role='admin' if admin else 'reader'
     if request.method=='POST' and request.headers.get('Sec-Fetch-Site')=='cross-site':return Response('Forbidden',403)
 def api(resource,**params):
     params['key']=os.environ['YOUTUBE_API_KEY']
@@ -289,3 +296,8 @@ def editor_engine_run():
     if not isinstance(p,dict) or type(p.get('publish',False)) is not bool:return jsonify(error='Invalid request'),400
     try:return jsonify(editor_engine.run(library_db,p.get('publish',False)))
     except Exception as e:return jsonify(error=str(e) if isinstance(e,RuntimeError) else type(e).__name__),502
+
+@app.get('/session-role')
+def session_role():
+    from flask import g
+    return jsonify(role=g.lifeos_role)
