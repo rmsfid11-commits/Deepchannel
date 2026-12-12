@@ -442,3 +442,53 @@ def editor_jobs():
 
 if os.getenv('EDITOR_QUEUE_WORKER','1')=='1':
     editor_queue.start(library_db)
+
+@app.route('/verification-benchmark',methods=['GET','POST'])
+def verification_benchmark_api():
+    """Explicitly started, persistent, one model call per POST. No automatic paid runs."""
+    import verification_benchmark as benchmark
+    try:
+        with library_db() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS verification_benchmark_runs(
+                id bigserial PRIMARY KEY, created timestamptz DEFAULT now(),
+                state text NOT NULL DEFAULT 'running', results jsonb NOT NULL DEFAULT '[]'::jsonb)""")
+            if request.method=='GET':
+                rows=db.execute("SELECT id,state,results FROM verification_benchmark_runs ORDER BY id DESC LIMIT 1").fetchall()
+                if not rows:return jsonify(run=None,total=40)
+                rid,state,results=rows[0]
+                return jsonify(run={"id":rid,"state":state,"completed":len(results),"total":40,
+                    "summary":benchmark.summarize(results),"results":results})
+            if request.headers.get('Origin') and request.headers['Origin']!='https://deepchannel.onrender.com':
+                return jsonify(error='Origin rejected'),403
+            p=request.get_json(silent=True) or {}
+            action=p.get('action')
+            if action=='start':
+                if db.execute("SELECT 1 FROM verification_benchmark_runs WHERE state='running'").fetchone():
+                    return jsonify(error='이미 진행 중인 검증 작업이 있습니다.'),409
+                rid=db.execute("INSERT INTO verification_benchmark_runs DEFAULT VALUES RETURNING id").fetchone()[0]
+                return jsonify(id=rid,completed=0,total=40)
+            if action=='stop':
+                db.execute("UPDATE verification_benchmark_runs SET state='stopped' WHERE state='running'")
+                return jsonify(ok=True)
+            if action!='step':return jsonify(error='Invalid action'),400
+            db.execute("SELECT pg_advisory_xact_lock(812754)")
+            row=db.execute("SELECT id,state,results FROM verification_benchmark_runs ORDER BY id DESC LIMIT 1 FOR UPDATE").fetchone()
+            if not row or row[1]!='running':return jsonify(error='실행 중인 검증이 없습니다.'),409
+            rid,state,results=row
+            index=len(results)
+            if index>=40:return jsonify(done=True)
+            provider=['gpt','claude'][index//20]
+            case_id,source_id,gold,claim,kind=benchmark.CASES[index%20]
+            try:
+                verdict=benchmark.ask(provider,benchmark.SOURCES[source_id],claim)
+                entry={"id":case_id,"provider":provider,"gold":gold,"kind":kind,"claim":claim,**verdict}
+            except Exception as exc:
+                entry={"id":case_id,"provider":provider,"gold":gold,"kind":kind,"error":type(exc).__name__}
+            results.append(entry)
+            db.execute("UPDATE verification_benchmark_runs SET results=%s,state=%s WHERE id=%s",
+                       (Jsonb(results),'finished' if len(results)>=40 else 'running',rid))
+            return jsonify(completed=len(results),total=40,done=len(results)>=40,entry=entry,summary=benchmark.summarize(results))
+    except Exception:
+        app.logger.exception('Verification benchmark operation failed')
+        return jsonify(error='검증 실행 또는 저장 실패'),503
+
