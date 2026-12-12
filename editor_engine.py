@@ -33,9 +33,38 @@ def chat(system,data):
     return json.loads(obj["choices"][0]["message"]["content"]),obj.get("usage",{})
 
 def sources(query):
-    url="https://api.crossref.org/works?"+urllib.parse.urlencode({"query.bibliographic":query,"rows":12,"select":"title,DOI,abstract,published"})
-    with urllib.request.urlopen(url,timeout=25) as res: items=json.load(res)["message"]["items"]
-    return [{"title":x["title"][0],"url":"https://doi.org/"+x["DOI"],"abstract":re.sub("<[^>]+>"," ",x["abstract"])[:3500]} for x in items if x.get("title") and x.get("DOI") and x.get("abstract")][:5]
+    refs={}
+    def add(title,doi,abstract):
+        if title and doi and abstract and len(abstract.strip())>=100:
+            url="https://doi.org/"+doi
+            refs[url]={"title":title,"url":url,"abstract":abstract[:3500]}
+    try:
+        url="https://api.crossref.org/works?"+urllib.parse.urlencode({"query.bibliographic":query,"rows":40,"filter":"has-abstract:true","select":"title,DOI,abstract"})
+        with urllib.request.urlopen(url,timeout=25) as res: items=json.load(res)["message"]["items"]
+        for x in items:
+            add((x.get("title") or [""])[0],x.get("DOI"),re.sub("<[^>]+>"," ",x.get("abstract") or ""))
+    except Exception:
+        pass
+    if len(refs)<3:
+        try:
+            url="https://api.openalex.org/works?"+urllib.parse.urlencode({"search":query,"filter":"has_abstract:true","per_page":25,"select":"title,doi,abstract_inverted_index"})
+            if os.getenv("OPENALEX_API_KEY"):url+="&api_key="+urllib.parse.quote(os.environ["OPENALEX_API_KEY"])
+            with urllib.request.urlopen(url,timeout=25) as res: items=json.load(res)["results"]
+            for x in items:
+                inv=x.get("abstract_inverted_index") or {}
+                words=sorted((p,w) for w,positions in inv.items() for p in positions)
+                add(x.get("title"),(x.get("doi") or "").removeprefix("https://doi.org/")," ".join(w for p,w in words))
+        except Exception:
+            pass
+    if len(refs)<3:
+        try:
+            url="https://www.ebi.ac.uk/europepmc/webservices/rest/search?"+urllib.parse.urlencode({"query":query+" AND HAS_ABSTRACT:Y","format":"json","resultType":"core","pageSize":20})
+            with urllib.request.urlopen(url,timeout=25) as res: items=json.load(res)["resultList"]["result"]
+            for x in items:
+                add(x.get("title"),x.get("doi"),re.sub("<[^>]+>"," ",x.get("abstractText") or ""))
+        except Exception:
+            pass
+    return list(refs.values())[:5]
 
 def run(connect,publish=False):
     if not os.getenv("OPENAI_API_KEY"): raise RuntimeError("API key missing")
@@ -44,7 +73,7 @@ def run(connect,publish=False):
         if not db.execute("SELECT pg_try_advisory_xact_lock(812736)").fetchone()[0]: raise RuntimeError("Engine busy")
         if db.execute("SELECT 1 FROM editorial_cycles WHERE status='running' AND created>now()-interval '10 minutes'").fetchone(): raise RuntimeError("Engine busy")
         db.execute("UPDATE editorial_cycles SET status='interrupted' WHERE status='running'")
-        n=db.execute("SELECT count(*) FROM editorial_cycles").fetchone()[0]
+        n=db.execute("SELECT count(*) FROM editorial_cycles WHERE status='completed'").fetchone()[0]
         cat,query=TOPICS[n%len(TOPICS)]
         day=datetime.now(timezone(timedelta(hours=9))).date()
         if publish and db.execute("SELECT 1 FROM lifeos_editions WHERE day=%s",(day,)).fetchone(): raise RuntimeError("Edition already exists")
