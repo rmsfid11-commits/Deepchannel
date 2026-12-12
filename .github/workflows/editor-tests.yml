@@ -1,0 +1,20 @@
+name: Editorial quality checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Check Python syntax
+        run: python -m compileall -q editor_engine.py editor_fulltext.py editor_queue.py tests
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -p 'test_editor_quality.py' -v
