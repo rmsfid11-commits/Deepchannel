@@ -48,6 +48,12 @@ def tick(connect):
                 with connect() as db:
                     db.execute("UPDATE editor_jobs SET error='Research engine busy; awaiting recovery',updated=now() WHERE id=%s AND state='running'",(jid,))
                 return False
+            if isinstance(exc,editor_engine.ClaudePermanentError):
+                with connect() as db:
+                    db.execute("""UPDATE editor_jobs SET failed=failed+1,attempts=0,error=%s,
+                      state=CASE WHEN state='cancelled' THEN state WHEN completed+failed+1>=total THEN 'finished' ELSE 'running' END,
+                      updated=now() WHERE id=%s""",(type(exc).__name__,jid))
+                return True
             with connect() as db:
                 db.execute("""UPDATE editor_jobs SET attempts=CASE WHEN attempts>=2 THEN 0 ELSE attempts+1 END,
                   failed=failed+CASE WHEN attempts>=2 THEN 1 ELSE 0 END,
