@@ -44,7 +44,10 @@ def tick(connect):
         try:
             result=editor_engine.run(connect,False)
         except Exception as exc:
-            if str(exc)=="Engine busy":return False
+            if str(exc)=="Engine busy":
+                with connect() as db:
+                    db.execute("UPDATE editor_jobs SET error='Waiting for prior research cycle to recover',updated=now() WHERE id=%s AND state='running'",(jid,))
+                return False
             with connect() as db:
                 db.execute("""UPDATE editor_jobs SET attempts=CASE WHEN attempts>=2 THEN 0 ELSE attempts+1 END,
                   failed=failed+CASE WHEN attempts>=2 THEN 1 ELSE 0 END,
