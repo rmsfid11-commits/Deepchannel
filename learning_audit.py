@@ -128,4 +128,17 @@ def fresh_status(connect):
     with connect() as db:
         fresh_init(db)
         rows=db.execute("SELECT cohort,count(*),count(result),count(*) FILTER(WHERE result->>'winner'='A'),count(*) FILTER(WHERE result->>'winner'='B'),count(*) FILTER(WHERE result->>'winner'='tie') FROM learning_fresh GROUP BY cohort ORDER BY cohort").fetchall()
-    return {"cohorts":[dict(cohort=c,total=n,completed=d,A=a,B=b,tie=t) for c,n,d,a,b,t in rows]}
+    cohorts=[]
+    for c,n,d,a,b,t in rows:
+        decisive=a+b
+        p=min(1.0,2*sum(math.comb(decisive,i) for i in range(min(a,b)+1))/2**decisive) if decisive else 1.0
+        rate=b/decisive if decisive else None
+        ci=None
+        if decisive:
+            z=1.95996398454
+            den=1+z*z/decisive
+            center=(rate+z*z/(2*decisive))/den
+            half=z*math.sqrt(rate*(1-rate)/decisive+z*z/(4*decisive**2))/den
+            ci=[max(0,center-half),min(1,center+half)]
+        cohorts.append(dict(cohort=c,total=n,completed=d,A=a,B=b,tie=t,p=p,decisive_win_rate=rate,win_rate_ci95=ci,tie_rate=t/d if d else None))
+    return {"cohorts":cohorts}
