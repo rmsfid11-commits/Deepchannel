@@ -539,3 +539,6 @@ def verification_benchmark_api():
         app.logger.exception('Verification benchmark operation failed')
         return jsonify(error='검증 실행 또는 저장 실패'),503
 
+
+import editor_growth
+editor_growth.register(app,library_db)
