@@ -1,6 +1,6 @@
 import editor_memory
 """Single-cycle editorial engine. Run manually or via authenticated application route."""
-import os,json,re,time,logging,urllib.request,urllib.parse
+import os,json,re,time,logging,unicodedata,urllib.request,urllib.parse
 from datetime import datetime,timezone,timedelta
 from psycopg.types.json import Jsonb
 
@@ -79,68 +79,107 @@ def sources(query,seen=None):
 
 REVIEW_SCHEMA={"type":"object","additionalProperties":False,"properties":{"scores":{"type":"object","additionalProperties":False,"properties":{k:{"type":"integer"} for k in METRICS},"required":METRICS},"supported":{"type":"boolean"},"on_topic":{"type":"boolean"},"issues":{"type":"array","items":{"type":"string"}},"lessons":{"type":"array","items":{"type":"string"}}},"required":["scores","supported","on_topic","issues","lessons"]}
 
+CLAUDE_REVIEW_SCHEMA={"type":"object","additionalProperties":False,"properties":{
+  "scores":{"type":"object","additionalProperties":False,"properties":{k:{"type":"integer"} for k in METRICS},"required":METRICS},
+  "supported":{"type":"boolean"},"on_topic":{"type":"boolean"},
+  "claims":{"type":"array","items":{"type":"object","additionalProperties":False,
+    "properties":{"claim":{"type":"string"},"type":{"type":"string","enum":["EVIDENCE","INFERENCE","HYPOTHESIS"]},
+                  "source":{"type":"string"},"quote":{"type":"string"}},
+    "required":["claim","type","source","quote"]}},
+  "issues":{"type":"array","items":{"type":"string"}},
+  "lessons":{"type":"array","items":{"type":"string"}}},
+  "required":["scores","supported","on_topic","claims","issues","lessons"]}
+
+class ClaudePermanentError(RuntimeError):
+    """A permanent provider error must not trigger full-cycle retries."""
+
 def claude_review(article,refs,category,query):
-    """Independent evidence review; API failures fail closed."""
+    """Independent structured review; retry only Claude once on truncated or malformed output."""
     model=os.getenv("ANTHROPIC_REVIEW_MODEL","claude-sonnet-5-5")
-    instructions=("You are an independent Korean-language scientific fact checker. Return ONLY a JSON object. "
-      "Compare the article's central factual claims to the supplied abstracts, not merely DOI existence. "
-      "Classify each claim as EVIDENCE (directly supported), INFERENCE (reasoned but not directly tested), "
-      "or HYPOTHESIS (untested). For every EVIDENCE claim include an EXACT verbatim quotation "
-      "from one supplied abstract and its DOI URL. Do not invent quotations. "
-      "Flag any unsupported factual claim, misrepresented inference, or hypothesis asserted as fact. "
-      "Assess topic fit and scores 1-5 for accuracy, depth, narrative, originality, utility, readability. "
-      "A familiar conclusion supported by strong evidence is acceptable. "
-      "Audit 3 to 6 central claims only. Keep quotes short and exact, and return valid JSON with no markdown or trailing commentary. "
-      "Return keys scores (object), supported (boolean), on_topic (boolean), "
-      "claims (array of objects with claim,type,source,quote), issues (array of strings), "
-      "lessons (array of exactly three strings).")
-    payload={"model":model,"max_tokens":5000,"system":instructions,
+    instructions=("Independent Korean-language scientific fact checker. Evaluate 3 to 6 central claims. "
+      "Compare each factual claim with the supplied abstracts, not just the DOI. "
+      "Use EVIDENCE only with an exact short quotation from a supplied abstract and its DOI URL. "
+      "Use INFERENCE for reasoned extrapolation and HYPOTHESIS for untested proposals. "
+      "A hypothesis presented as established fact must fail supported. "
+      "A conventional conclusion backed by evidence is acceptable. "
+      "Scores 1-5 for accuracy, depth, narrative, originality, utility, readability. "
+      "Return exactly three concrete lessons.")
+    payload={"model":model,"max_tokens":8000,"system":instructions,
+      "output_config":{"format":{"type":"json_schema","schema":CLAUDE_REVIEW_SCHEMA}},
       "messages":[{"role":"user","content":json.dumps({"article":article,"sources":refs,"category":category,"query":query},ensure_ascii=False)}]}
-    req=urllib.request.Request("https://api.anthropic.com/v1/messages",
-      data=json.dumps(payload).encode(),headers={"x-api-key":os.environ["ANTHROPIC_API_KEY"],
-      "anthropic-version":"2023-06-01","content-type":"application/json"})
-    try:
-        with urllib.request.urlopen(req,timeout=75) as res: response=json.load(res)
-    except urllib.error.HTTPError as exc:
+    for attempt in range(2):
+        req=urllib.request.Request("https://api.anthropic.com/v1/messages",
+          data=json.dumps(payload).encode(),headers={"x-api-key":os.environ["ANTHROPIC_API_KEY"],
+          "anthropic-version":"2023-06-01","content-type":"application/json"})
         try:
-            detail=json.loads(exc.read(4096).decode("utf-8","replace")).get("error",{})
-            category=str(detail.get("type","unknown"))[:80]
-            explanation=str(detail.get("message","unknown"))[:300]
-            explanation=re.sub(r"sk-ant-[A-Za-z0-9_-]+","[redacted]",explanation)
-        except Exception:
-            category,explanation="unknown","Unreadable provider error"
-        logging.error("Claude reviewer API HTTP %s: %s / %s",exc.code,category,explanation)
-        raise RuntimeError("Claude API HTTP %s: %s / %s"%(exc.code,category,explanation)) from None
-    raw="".join(p.get("text","") for p in response.get("content",[]) if p.get("type")=="text").strip()
-    if raw.startswith("```"):
-        raw=raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    try:
-        review=json.loads(raw)
-    except json.JSONDecodeError as exc:
-        logging.error("Claude returned invalid JSON: model=%s stop_reason=%s chars=%s line=%s column=%s",model,response.get("stop_reason"),len(raw),exc.lineno,exc.colno)
-        raise RuntimeError("Claude invalid JSON (stop_reason=%s, line=%s, column=%s)"%(response.get("stop_reason"),exc.lineno,exc.colno)) from None
-    return review,response.get("usage",{}),model
+            with urllib.request.urlopen(req,timeout=120) as res: response=json.load(res)
+        except urllib.error.HTTPError as exc:
+            try:
+                detail=json.loads(exc.read(4096).decode("utf-8","replace")).get("error",{})
+                error_type=str(detail.get("type","unknown"))[:80]
+                explanation=re.sub(r"sk-ant-[A-Za-z0-9_-]+","[redacted]",str(detail.get("message","unknown"))[:300])
+            except Exception:
+                error_type,explanation="unknown","Unreadable provider error"
+            logging.error("Claude reviewer HTTP %s: %s / %s",exc.code,error_type,explanation)
+            if exc.code in (400,401,403,404,422):
+                raise ClaudePermanentError("Claude API HTTP %s: %s"%(exc.code,error_type)) from None
+            raise RuntimeError("Claude API HTTP %s: %s"%(exc.code,error_type)) from None
+        reason=response.get("stop_reason")
+        if reason=="refusal":
+            raise ClaudePermanentError("Claude reviewer refused request")
+        if reason not in ("end_turn","max_tokens"):
+            raise RuntimeError("Claude unexpected stop_reason: %s"%reason)
+        raw="".join(p.get("text","") for p in response.get("content",[]) if p.get("type")=="text").strip()
+        if reason=="max_tokens":
+            logging.warning("Claude review truncated: model=%s output_tokens=%s attempt=%s",model,response.get("usage",{}).get("output_tokens"),attempt+1)
+            if attempt==0:
+                payload["max_tokens"]=16000
+                continue
+            raise RuntimeError("Claude review truncated after retry")
+        try:
+            review=json.loads(raw)
+        except json.JSONDecodeError as exc:
+            logging.error("Claude invalid structured JSON: model=%s attempt=%s line=%s column=%s output_tokens=%s",model,attempt+1,exc.lineno,exc.colno,response.get("usage",{}).get("output_tokens"))
+            if attempt==0:
+                continue
+            raise RuntimeError("Claude invalid JSON after retry") from None
+        return review,response.get("usage",{}),model
+    raise RuntimeError("Claude review exhausted retries")
+
+def normalize_quote(value):
+    value=unicodedata.normalize("NFKC",value)
+    value=value.translate(str.maketrans({"“":'"',"”":'"',"‘":"'","’":"'","–":"-","—":"-","−":"-"}))
+    return " ".join(value.split())
 
 def validate_claude_review(review,refs):
+    """Return False for questionable evidence, not an exception that restarts GPT writing."""
+    if not isinstance(review,dict):
+        return False
     scores=review.get("scores",{})
     if not isinstance(scores,dict) or not all(type(scores.get(k)) is int and 1<=scores[k]<=5 for k in METRICS):
-        raise ValueError("Invalid Claude scores")
+        return False
     claims=review.get("claims")
     if not isinstance(claims,list) or not claims:
-        raise ValueError("Missing claim audit")
-    abstracts={r["url"]:r["abstract"] for r in refs}
+        return False
+    abstracts={r["url"]:normalize_quote(r["abstract"]) for r in refs}
+    issues=review.setdefault("issues",[])
+    if not isinstance(issues,list):
+        return False
+    evidence_valid=True
     for claim in claims:
         if not isinstance(claim,dict) or claim.get("type") not in ("EVIDENCE","INFERENCE","HYPOTHESIS"):
-            raise ValueError("Invalid claim label")
+            evidence_valid=False
+            continue
         if claim["type"]=="EVIDENCE":
             quote=claim.get("quote","")
             source=claim.get("source","")
-            if not isinstance(quote,str) or len(quote.strip())<12 or source not in abstracts or quote.strip() not in abstracts[source]:
-                raise ValueError("Evidence quotation absent from retrieved abstract")
+            if not isinstance(quote,str) or len(quote.strip())<12 or source not in abstracts or normalize_quote(quote.strip()) not in abstracts[source]:
+                issues.append("EVIDENCE 인용문이 수집된 초록과 일치하지 않음: "+str(claim.get("claim",""))[:100])
+                evidence_valid=False
     lessons=review.get("lessons")
     if not isinstance(lessons,list) or len(lessons)!=3 or not all(isinstance(v,str) and v.strip() for v in lessons):
-        raise ValueError("Invalid Claude lessons")
-    return review.get("supported") is True and review.get("on_topic") is True and min(scores.values())>=3
+        return False
+    return evidence_valid and review.get("supported") is True and review.get("on_topic") is True and min(scores.values())>=3
 
 def run(connect,publish=False):
     if not os.getenv("OPENAI_API_KEY"): raise RuntimeError("API key missing")
@@ -166,7 +205,7 @@ def run(connect,publish=False):
         seen={x[0].lower() for x in db.execute("SELECT DISTINCT s->>'url' FROM editorial_cycles CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(result->'sources')='array' THEN result->'sources' ELSE '[]'::jsonb END) s WHERE status='completed'").fetchall() if x[0]}
         query += [' systematic review',' longitudinal evidence',' limitations replication',' practical intervention',' cross cultural evidence',' recent advances'][(n//len(TOPICS))%6]
         cid=db.execute("INSERT INTO editorial_cycles(category,status) VALUES (%s,'running') RETURNING id",(cat,)).fetchone()[0]
-    result={"engine_version":"1.7","writer_model":"gpt-4.1-mini","review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
+    result={"engine_version":"1.7.1","writer_model":"gpt-4.1-mini","review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
     stage_started=time.monotonic()
     def stage(name):
         nonlocal stage_started
