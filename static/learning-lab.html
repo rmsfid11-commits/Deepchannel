@@ -99,7 +99,7 @@ document.getElementById('autoStart').onclick=async()=>{
  }catch(e){status.textContent='중단: '+e.message+' | 연구 '+done+'회, 통과 '+passed+'회, 검수 '+reviewed+'회';}
  finally{autoBusy=false;buttons.forEach(b=>b.disabled=false);}
 };
-</script></html><hr><h2>서버 독립 연구 작업</h2><p>작업은 서버에서 계속 실행됩니다. 브라우저를 닫거나 휴대폰으로 접속해도 진행 상황을 확인할 수 있습니다. 기존 브라우저 기반 연구와 동시에 실행하지 마세요.</p><select id="serverCount"><option value="1">1회 (Claude 교차검증 테스트)</option><option value="10">10회</option><option value="50">50회</option><option value="100">100회</option></select><button id="serverStart">서버 연구 시작</button><button id="serverStop">서버 연구 중단</button><button id="serverRefresh">진행률 새로고침</button><progress id="serverProgress" max="100" value="0"></progress><pre id="serverStatus">상태 확인 중</pre><p id="serverStage" role="status"></p><details open><summary>최근 연구 기사 보기</summary><div id="serverArticles"></div></details><script>
+</script></html><hr><h2>서버 독립 연구 작업</h2><p>작업은 서버에서 계속 실행됩니다. 브라우저를 닫거나 휴대폰으로 접속해도 진행 상황을 확인할 수 있습니다. 기존 브라우저 기반 연구와 동시에 실행하지 마세요.</p><select id="serverCount"><option value="1">1회 (Claude 교차검증 테스트)</option><option value="10">10회</option><option value="50">50회</option><option value="100">100회</option></select><button id="serverStart">서버 연구 시작</button><button id="serverRecoveryTest">장애 복구 실전 테스트 1회</button><button id="serverStop">서버 연구 중단</button><button id="serverRefresh">진행률 새로고침</button><progress id="serverProgress" max="100" value="0"></progress><pre id="serverStatus">상태 확인 중</pre><p id="serverStage" role="status"></p><details open><summary>최근 연구 기사 보기</summary><div id="serverArticles"></div></details><script>
 async function serverJobs(action,count){
  const opts=action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,count})}:{};
  const r=await fetch('/editor-jobs',opts),d=await r.json();
@@ -130,6 +130,10 @@ async function serverRefresh(){
  }catch(e){document.getElementById('serverStatus').textContent='상태 조회 실패: '+e.message}
 }
 document.getElementById('serverStart').onclick=async()=>{try{await serverJobs('start',Number(document.getElementById('serverCount').value));await serverRefresh()}catch(e){alert(e.message)}};
+document.getElementById('serverRecoveryTest').onclick=async()=>{
+ if(!confirm('실제 GPT·Claude 유료 API를 사용합니다. 기사 작성과 GPT 검토 후 의도적으로 한 번 실패시키고, 같은 연구를 재시도합니다. 시작할까요?'))return;
+ try{await serverJobs('recovery_test');await serverRefresh()}catch(e){alert(e.message)}
+};
 document.getElementById('serverStop').onclick=async()=>{if(confirm('서버 작업을 중단할까요?')){await serverJobs('stop');await serverRefresh()}};
 document.getElementById('serverRefresh').onclick=serverRefresh;
 serverRefresh();setInterval(serverRefresh,10000);
