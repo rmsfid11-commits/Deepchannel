@@ -1,4 +1,67 @@
-<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>학습 검증 연구소</title><style>body{background:#f7f4ed;color:#292a24;font:16px system-ui;max-width:800px;margin:40px auto;padding:20px}button{padding:12px;margin:5px;background:#626b48;color:white;border:0;border-radius:8px}pre{white-space:pre-wrap;background:white;padding:20px}progress{width:100%}</style><a href="/">LIFE OS 홈</a><h1>학습 검증 연구소</h1><p>동일 자료로 교훈 적용 전후 기사 비교. 과제당 API 4회. 화면을 유지하세요.</p><button id="freeze">고정 과제 생성</button><button id="run">검증 시작</button><button id="stop">다음 과제부터 중단</button><progress id="progress" max="24" value="0"></progress><p id="summary"></p><p id="judgeDiagnostics"></p><pre id="details"></pre><script>
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>학습 검증 연구소</title><style>body{background:#f7f4ed;color:#292a24;font:16px system-ui;max-width:800px;margin:40px auto;padding:20px}button{padding:12px;margin:5px;background:#626b48;color:white;border:0;border-radius:8px}pre{white-space:pre-wrap;background:white;padding:20px}progress{width:100%}</style><a href="/">LIFE OS 홈</a><h1>학습 검증 연구소</h1><section id="growthLab" style="margin:22px 0;padding:16px;border:1px solid #a6bca8;border-radius:14px;overflow:auto">
+<h2>연구 성장 기록</h2>
+<p>독립 검수 완료 순서 · 20건씩 · 점수는 5점 만점입니다. 주제와 모델도 달라져 교훈의 효과만 보여주는 수치는 아닙니다.</p>
+<div class="trend">불러오는 중…</div>
+<details><summary>수정 후 새 지적 · 최근 20개 검수 회차</summary><div class="changes"></div></details>
+<h3>같은 논문으로 교훈 비교</h3>
+<p>같은 분야의 이전 통과 연구에서 나온 원본 교훈을 중복 없이 초기 3개와 최근 3개로 나눕니다. 같은 논문과 집필 지시로 무작위 순서로 작성하고, 검수자에게 조건을 숨겨 초고만 평가합니다. 한 편의 결과는 참고용입니다.</p>
+<div class="trial"></div><p class="progress" role="status"></p><button type="button" hidden>비교 시작</button>
+</section>
+<script>
+(()=>{
+const root=document.querySelector('#growthLab'),el=s=>root.querySelector(s),btn=el('button'),msg=el('.progress')
+let trial
+function add(p,type,str){const e=document.createElement(type);e.textContent=str??'—';p.append(e);return e}
+function table(p,headers,rows){
+ const t=document.createElement('table');p.append(t)
+ for(const row of [headers,...rows]){
+ const tr=t.insertRow()
+ for(const v of row){const c=add(tr,row===headers?'th':'td',typeof v==='number'?v.toLocaleString('ko-KR'):v);c.style.cssText='white-space:nowrap;padding:7px;border-bottom:1px solid #adb7ac55'}
+ }}
+function show(x){
+ const p=el('.trial');add(p,'strong','#'+x.cid+' · '+x.title)
+ table(p,['교훈','정확성','독창성','초고 검수','토큰'],['없음','초기','최근'].map(a=>{
+ const r=x.results[a],w=r?.writing,j=r?.judging
+ const tokens=[w?.prompt_tokens,w?.completion_tokens,j?.input_tokens,j?.output_tokens]
+ return [a,r?.scores?.accuracy,r?.scores?.originality,j?(r.passed?'통과':'미통과'):w?'검수 대기':'대기',tokens.every(Number.isFinite)?tokens.reduce((a,b)=>a+b):null]}))
+ for(const a of ['없음','초기','최근']){
+ const r=x.results[a],d=add(p,'details','');add(d,'summary',a+' · 교훈과 초고 보기')
+ for(const l of x.arms[a])add(d,'p',l)
+ if(r?.article)add(d,'p',r.article.title+'\n'+r.article.summary+'\n'+r.article.body).style.whiteSpace='pre-wrap'
+ }}
+async function loadGrowth(){
+ const response=await fetch('/learning-growth',{cache:'no-store'}),data=await response.json()
+ if(!response.ok)throw Error(data.error)
+ const p=el('.trend');p.replaceChildren()
+ table(p,['누적 순번','정확성','독창성','통과율','토큰 기록','통과 1건당 토큰'],data.groups.slice().reverse().map(([a,b,c,d,e,n,t])=>[a+'–'+b,c,d,Math.round(100*e/(b-a+1))+'% ('+e+'/'+(b-a+1)+')',n+'건',t]))
+ add(p,'p','토큰 기록이 온전한 연구의 총 입출력 토큰을 해당 연구 중 통과 건수로 나눴습니다. 미통과 비용도 포함합니다.')
+ const q=el('.changes');q.replaceChildren()
+ if(data.changes.length)table(q,['연구','회차','그대로','수정·추가','혼합','불명'],data.changes.reverse())
+ else add(q,'p','업데이트 이후 재검수부터 문장별 이력이 쌓입니다.')
+ el('.trial').replaceChildren();trial=data.trial
+ if(trial)show(trial)
+ if(data.previous)show(data.previous)
+ btn.hidden=!trial||trial.step===6
+ btn.textContent=trial?.step>0?'유료 비교 이어서 실행':'유료 비교 시작'
+ msg.textContent=trial?Math.max(0,trial.step)+'/6 단계 · 완료한 단계는 저장됩니다. 진행 중에는 화면을 열어 두세요.':'비교 가능한 논문이 없습니다.'
+}
+btn.onclick=async()=>{
+ if(btn.disabled||!confirm('남은 '+(6-Math.max(0,trial.step))+'단계에서 유료 AI를 호출합니다. 검수 재시도 시 추가 비용이 발생할 수 있습니다. 실행할까요?'))return
+ btn.disabled=true
+ try{
+ while(trial.step<6){
+ msg.textContent=trial.step<0?'비교 조건 저장 중…':(trial.step+1)+'/6 · '+(trial.step%2?'검수':'집필')+' 중…'
+ const res=await fetch('/learning-growth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cid:trial.cid,step:trial.step})})
+ const data=await res.json();if(!res.ok)throw Error(data.error)
+ trial.step=data.step
+ }
+ await loadGrowth()
+ }catch(e){msg.textContent=e.message+' · 새로고침 후 진행 상태를 확인하세요.';btn.hidden=true}
+ finally{btn.disabled=false}
+}
+loadGrowth().catch(e=>el('.trend').textContent=e.message)
+})()
+</script><p>동일 자료로 교훈 적용 전후 기사 비교. 과제당 API 4회. 화면을 유지하세요.</p><button id="freeze">고정 과제 생성</button><button id="run">검증 시작</button><button id="stop">다음 과제부터 중단</button><progress id="progress" max="24" value="0"></progress><p id="summary"></p><p id="judgeDiagnostics"></p><pre id="details"></pre><script>
 let running=false,stop=false;
 async function api(action){let r=await fetch('/learning-audit',action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}:{});let d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d}
 async function refresh(){let d=await api();document.getElementById('progress').value=d.completed;document.getElementById('summary').textContent=d.completed+'/'+d.total+' 완료 | A '+d.A+' / B '+d.B+' / 무승부 '+d.tie+' | p='+d.p.toFixed(4)+' | '+(d.criterion_met?'기준 충족':'기준 미충족 또는 검증 중');if(d.judge_diagnostics){const j=d.judge_diagnostics;document.getElementById('judgeDiagnostics').textContent='평가 순서 진단: 첫 번째 '+j.first+' / 두 번째 '+j.second+' / 동률 '+j.tie+' | 순서 변경 시 판정 충돌 '+j.order_conflicts+'건';}document.getElementById('details').textContent=d.items.map(x=>x.id+' '+x.category+' '+(x.winner||'대기')).join('\n');return d}
