@@ -8,7 +8,7 @@ document.getElementById('run').onclick=async()=>{if(running||!confirm('남은 �
 refresh().catch(e=>document.getElementById('summary').textContent=e.message);
 </script>
 <hr><h2>장기 기억 관리</h2><p>기존 교훈을 보존하며 통합 후보를 생성합니다. 의미 분석은 한 번에 최대 12개, API 1회입니다. 후보는 검증 완료 교훈이 아닙니다.</p>
-<button id="memload">기존 교훈 불러오기</button><button id="memmerge">AI 의미 분석 실행</button><button id="memreview">통합 교훈 검수 1회</button><button id="memrefresh">결과 새로고침</button><p id="memstatus" role="status"></p><pre id="memdetails"></pre>
+<button id="memload">기존 교훈 불러오기</button><button id="memmerge">AI 의미 분석 실행</button><button id="memreview">통합 교훈 검수 1회</button><button id="membatch">통합·검수 10회</button><button id="membatch50">통합·검수 50회</button><button id="memstop">일괄 작업 중단</button><button id="memrefresh">결과 새로고침</button><p id="memstatus" role="status"></p><pre id="memdetails"></pre>
 <script>
 let memoryBusy=false;
 async function memoryApi(action){
@@ -24,7 +24,7 @@ async function memoryAction(action){
  if(memoryBusy||running)return;
  if(action==='merge'&&!confirm('AI 의미 분석 API를 1회 호출할까요?'))return;
  memoryBusy=true;
- const buttons=['memload','memmerge','memreview','memrefresh','freeze','run'].map(id=>document.getElementById(id));
+ const buttons=['memload','memmerge','memreview','membatch','membatch50','memrefresh','freeze','run'].map(id=>document.getElementById(id));
  buttons.forEach(b=>b.disabled=true);
  const status=document.getElementById('memstatus');
  status.textContent='처리 중...';
@@ -36,4 +36,27 @@ document.getElementById('memload').onclick=()=>memoryAction('backfill');
 document.getElementById('memmerge').onclick=()=>memoryAction('merge');
 document.getElementById('memreview').onclick=()=>memoryAction('review');
 document.getElementById('memrefresh').onclick=()=>memoryRefresh().catch(e=>document.getElementById('memstatus').textContent=e.message);
+let memoryStop=false;
+document.getElementById('memstop').onclick=()=>memoryStop=true;
+async function memoryBatch(n){
+ if(memoryBusy||running||!confirm('최대 '+n+'회 의미 분석 및 생성된 후보 검수를 실행합니다. 화면을 유지하세요.'))return;
+ memoryBusy=true;memoryStop=false;
+ const buttons=['memload','memmerge','memreview','membatch','membatch50','memrefresh','freeze','run'].map(id=>document.getElementById(id));
+ buttons.forEach(b=>b.disabled=true);
+ const status=document.getElementById('memstatus');
+ let completed=0,reviews=0;
+ try{
+  for(let i=0;i<n&&!memoryStop;i++){
+   status.textContent='의미 분석 '+(i+1)+'/'+n;
+   const d=await memoryApi('merge');completed++;
+   if(!d.merged){status.textContent='새 통합 후보 없음. 반복 방지를 위해 중단.';break;}
+   for(let j=0;j<d.merged&&!memoryStop;j++){const v=await memoryApi('review');if(v.done)break;reviews++;}
+   await memoryRefresh();
+  }
+  status.textContent+=' | 분석 '+completed+'회, 검수 '+reviews+'회 완료';
+ }catch(e){status.textContent='중단: '+e.message+' | 분석 '+completed+'회, 검수 '+reviews+'회';}
+ finally{memoryBusy=false;buttons.forEach(b=>b.disabled=false);}
+}
+document.getElementById('membatch').onclick=()=>memoryBatch(10);
+document.getElementById('membatch50').onclick=()=>memoryBatch(50);
 </script></html>
