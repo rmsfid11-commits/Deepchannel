@@ -220,12 +220,12 @@ benchRefresh().catch(e=>document.getElementById('benchStatus').textContent=e.mes
     const m=x.metrics||{};
     const issues=(x.unresolved_issues||[]).map(function(v){return typeof v==='string'?v:(v.severity+': '+v.detail)}).join(' / ');
     return '#'+x.id+' '+x.category+' | '+x.status+' | '+x.verification+' | '+(x.passed?'통과':'미통과')+
-      '\\n검증 '+(m.review_rounds??'미집계')+'회, GPT '+(m.openai_calls??'미집계')+'회, Claude '+(m.claude_calls??'미집계')+'회'+
-      (issues?'\\n미해결: '+issues:'');
-   }).join('\\n\\n'):'조회된 연구가 없습니다.';
+      '\n검증 '+(m.review_rounds??'미집계')+'회, GPT '+(m.openai_calls??'미집계')+'회, Claude '+(m.claude_calls??'미집계')+'회'+
+      (issues?'\n미해결: '+issues:'');
+   }).join('\n\n'):'조회된 연구가 없습니다.';
   }catch(e){
    summary.textContent='조회 실패: '+e.message;
-   details.textContent='오류: '+e.message+'\\n페이지를 새로고침한 뒤 다시 시도하세요.';
+   details.textContent='오류: '+e.message+'\n페이지를 새로고침한 뒤 다시 시도하세요.';
   }finally{button.disabled=false}
  }
  button.addEventListener('click',refreshQuality);
