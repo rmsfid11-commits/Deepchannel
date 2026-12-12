@@ -312,6 +312,7 @@ def editor_quality():
             items.append(dict(id=cid,category=category,status=status,
                 cohort='instrumented' if instrumented else 'legacy',
                 verification=result.get('verification_status','unknown'),
+                fulltext_count=result.get('fulltext_count'),
                 passed=result.get('passed'),published=result.get('published',False),
                 metrics=display_metrics,
                 unresolved_issues=normalized_issues,
