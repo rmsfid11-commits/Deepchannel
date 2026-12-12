@@ -120,3 +120,48 @@ document.getElementById('serverStop').onclick=async()=>{if(confirm('서버 작�
 document.getElementById('serverRefresh').onclick=serverRefresh;
 serverRefresh();setInterval(serverRefresh,10000);
 </script>
+<section id="benchmarkPanel" style="margin:28px 0;padding:18px;border:1px solid #b6baa8;border-radius:12px">
+<h2>🔬 GPT × Claude 근거 검증 시험장</h2>
+<p>실제 초록 기반 20개 주장(정상 10, 오류 10)을 두 AI가 독립 판정합니다. 총 40회 유료 API 호출이며, 버튼을 눌러야 시작합니다. 연구 기사는 생성하지 않습니다.</p>
+<button id="benchStart">20문항 교차검증 시작</button>
+<button id="benchStop">다음 문항부터 중단</button>
+<button id="benchRefresh">결과 새로고침</button>
+<progress id="benchProgress" value="0" max="40" style="width:100%"></progress>
+<p id="benchStatus" role="status">상태 확인 중</p>
+<pre id="benchSummary" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+<details><summary>문항별 판정 기록 보기</summary><pre id="benchResults" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto"></pre></details>
+</section>
+<script>
+let benchBusy=false,benchStop=false;
+async function benchApi(action){
+ const opts=action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}:{};
+ const response=await fetch('/verification-benchmark',opts);
+ const data=await response.json();if(!response.ok)throw Error(data.error||response.status);return data;
+}
+async function benchRefresh(){
+ const data=await benchApi(),run=data.run;
+ const status=document.getElementById('benchStatus'),bar=document.getElementById('benchProgress');
+ if(!run){status.textContent='아직 실행된 검증 없음';bar.value=0;return;}
+ bar.value=run.completed;
+ status.textContent='시험 #'+run.id+' · '+run.state+' · '+run.completed+'/40 완료';
+ document.getElementById('benchSummary').textContent=JSON.stringify(run.summary,null,2);
+ document.getElementById('benchResults').textContent=JSON.stringify(run.results,null,2);
+}
+document.getElementById('benchRefresh').onclick=()=>benchRefresh().catch(e=>alert(e.message));
+document.getElementById('benchStop').onclick=async()=>{benchStop=true;await benchApi('stop');await benchRefresh()};
+document.getElementById('benchStart').onclick=async()=>{
+ if(benchBusy||!confirm('GPT와 Claude API를 총 40회 호출합니다. 유료 사용량이 발생합니다. 시작할까요?'))return;
+ benchBusy=true;benchStop=false;
+ const start=document.getElementById('benchStart');start.disabled=true;
+ try{
+  await benchApi('start');
+  for(let i=0;i<40&&!benchStop;i++){
+   const result=await benchApi('step');
+   await benchRefresh();
+   if(result.done)break;
+  }
+ }catch(e){document.getElementById('benchStatus').textContent='중단/오류: '+e.message}
+ finally{benchBusy=false;start.disabled=false;await benchRefresh().catch(()=>{})}
+};
+benchRefresh().catch(e=>document.getElementById('benchStatus').textContent=e.message);
+</script>
