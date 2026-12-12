@@ -31,11 +31,18 @@ def backfill(db):
 
 def retrieve(db,category,limit=5):
     init(db)
-    return db.execute("""SELECT id,lesson,scope,state FROM editorial_memory
+    merged=[]
+    if db.execute("SELECT to_regclass('public.editorial_memory_merges')").fetchone()[0]:
+        merged=db.execute("""SELECT id,lesson,scope,state,members FROM editorial_memory_merges
+          WHERE scope IN (%s,'common') AND state='verified'
+          ORDER BY (scope=%s) DESC,created DESC,id LIMIT %s""",(category,category,limit)).fetchall()
+    excluded=[i for row in merged for i in row[4]]
+    originals=db.execute("""SELECT id,lesson,scope,state FROM editorial_memory
       WHERE scope IN (%s,'common') AND state IN ('candidate','verified')
+      AND NOT (id=ANY(%s::text[]))
       ORDER BY (state='verified') DESC,jsonb_array_length(evidence) DESC,created DESC,id LIMIT %s""",
-      (category,limit)).fetchall()
-
+      (category,excluded,max(0,limit-len(merged)))).fetchall()
+    return [tuple(row[:4]) for row in merged]+originals
 # Conservative lexical similarity: suggestions only, never destructive merging.
 def tokens(s):
     return set(re.findall(r'[가-힣a-z0-9]+',normalize(s)))
