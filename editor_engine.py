@@ -181,7 +181,7 @@ def validate_claude_review(review,refs):
         return False
     return evidence_valid and review.get("supported") is True and review.get("on_topic") is True and min(scores.values())>=3
 
-def run(connect,publish=False,job_id=None):
+def run(connect,publish=False,job_id=None,inject_failure=False):
     """Hold a dedicated PostgreSQL session lock for the entire paid research cycle."""
     with connect() as owner:
         acquired=owner.execute("SELECT pg_try_advisory_lock(812736)").fetchone()[0]
@@ -189,7 +189,7 @@ def run(connect,publish=False,job_id=None):
         if not acquired:
             raise RuntimeError("Engine busy")
         try:
-            return _run_locked(connect,publish,job_id)
+            return _run_locked(connect,publish,job_id,inject_failure)
         finally:
             try:
                 owner.execute("SELECT pg_advisory_unlock(812736)")
@@ -197,7 +197,7 @@ def run(connect,publish=False,job_id=None):
             except Exception:
                 logging.exception("Research session lock release failed")
 
-def _run_locked(connect,publish=False,job_id=None):
+def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
     if not os.getenv("OPENAI_API_KEY"): raise RuntimeError("API key missing")
     with connect() as db:
         init(db)
@@ -285,6 +285,10 @@ def _run_locked(connect,publish=False,job_id=None):
             history=result.get("review_history",[]) if can_resume else []
             result["review_history"]=history
             if not can_resume: stage("review_checkpoint")
+            if inject_failure and not result.get("fault_injected"):
+                result["fault_injected"]=True
+                stage("fault_injection_checkpoint")
+                raise RuntimeError("RecoveryTestInjectedFailure")
             # Continue after the last persisted revision instead of repeating prior paid reviews.
             resume_stage=result.get("resume_from_stage") if can_resume else None
             # A saved revision has already changed the article, so the next Claude round is due.
