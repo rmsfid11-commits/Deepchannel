@@ -48,3 +48,36 @@ def saved():
     with sqlite3.connect(DB) as db:
         db.execute('DROP TABLE IF EXISTS channels')
     return jsonify([])
+
+# Personal library: single-user authenticated storage, revision checked.
+import psycopg
+from psycopg.types.json import Jsonb
+app.config['MAX_CONTENT_LENGTH']=6*1024*1024
+def library_db():
+    return psycopg.connect(os.environ['DATABASE_URL'],connect_timeout=8)
+@app.route('/library',methods=['GET','POST'])
+def library():
+    try:
+        with library_db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS lifeos_library (id integer PRIMARY KEY, revision bigint NOT NULL, records jsonb NOT NULL)")
+            db.execute("INSERT INTO lifeos_library VALUES (1,0,'[]'::jsonb) ON CONFLICT DO NOTHING")
+            if request.method=='GET':
+                rev,rows=db.execute("SELECT revision,records FROM lifeos_library WHERE id=1").fetchone()
+                return jsonify(revision=rev,records=rows)
+            if request.headers.get('Origin') and request.headers['Origin']!='https://deepchannel.onrender.com':
+                return jsonify(error='Origin rejected'),403
+            p=request.get_json(silent=True)
+            if not isinstance(p,dict):return jsonify(error='Invalid payload'),400
+            rows=p.get('records');rev=p.get('revision')
+            if type(rev) is not int or not isinstance(rows,list) or len(rows)>10000:return jsonify(error='Invalid records'),400
+            ids=set()
+            for x in rows:
+                if not isinstance(x,dict) or not all(isinstance(x.get(k),str) for k in ('id','title','body','action','source','cat','state','date')) or type(x.get('priority')) is not int or not 1<=x['priority']<=5 or x['id'] in ids or (x['source'] and not re.match(r'^https?://',x['source'],re.I)):
+                    return jsonify(error='Invalid record'),400
+                ids.add(x['id'])
+            result=db.execute("UPDATE lifeos_library SET records=%s,revision=revision+1 WHERE id=1 AND revision=%s RETURNING revision",(Jsonb(rows),rev)).fetchone()
+            if not result:return jsonify(error='다른 기기에서 변경되었습니다. 새로고침 후 다시 시도하세요.'),409
+            return jsonify(revision=result[0])
+    except Exception:
+        app.logger.warning('Library database unavailable')
+        return jsonify(error='데이터베이스 연결 실패'),503
