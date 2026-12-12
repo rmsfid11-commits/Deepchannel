@@ -81,7 +81,7 @@ REVIEW_SCHEMA={"type":"object","additionalProperties":False,"properties":{"score
 
 def claude_review(article,refs,category,query):
     """Independent evidence review; API failures fail closed."""
-    model=os.getenv("ANTHROPIC_REVIEW_MODEL","claude-sonnet-4-5")
+    model=os.getenv("ANTHROPIC_REVIEW_MODEL","claude-sonnet-5-5")
     instructions=("You are an independent Korean-language scientific fact checker. Return ONLY a JSON object. "
       "Compare the article's central factual claims to the supplied abstracts, not merely DOI existence. "
       "Classify each claim as EVIDENCE (directly supported), INFERENCE (reasoned but not directly tested), "
