@@ -97,7 +97,7 @@ def review_issue_counts(review):
 
 def research_evidence_brief(refs):
     """Bound the writer to traceable abstracts; avoid implied full-text access."""
-    return [{"source_id":"S"+str(i+1),"title":r["title"],"doi_url":r["url"],
+    return [{"source_id":"S"+str(i+1),"title":r["title"],"url":r["url"],"doi_url":r["url"],
              "abstract":r["abstract"],"evidence_scope":"abstract_only"}
             for i,r in enumerate(refs)]
 
