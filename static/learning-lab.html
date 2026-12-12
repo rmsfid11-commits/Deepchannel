@@ -222,7 +222,7 @@ benchRefresh().catch(e=>document.getElementById('benchStatus').textContent=e.mes
     const m=x.metrics||{};
     const issues=(x.unresolved_issues||[]).map(function(v){return typeof v==='string'?v:(v.severity+': '+v.detail)}).join(' / ');
     return (x.cohort==='instrumented'?'[새 체계] ':'[기존 기록] ')+'#'+x.id+' '+x.category+' | '+x.status+' | '+x.verification+' | '+(x.passed?'통과':'미통과')+
-      '\n검증 '+(m.review_rounds??'미집계')+'회, GPT '+(m.openai_calls??'미집계')+'회, Claude '+(m.claude_calls??'미집계')+'회'+
+      '\n검증 '+(m.review_rounds??'미집계')+'회, GPT '+(m.openai_calls??'미집계')+'회, Claude '+(m.claude_calls??'미집계')+'회, Critical '+(m.open_critical??'미집계')+'건, Caution '+(m.open_caution??'미집계')+'건' +
       (issues?'\n미해결: '+issues:'');
    }).join('\n\n'):'조회된 연구가 없습니다.';
   }catch(e){
