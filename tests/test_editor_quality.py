@@ -1,6 +1,8 @@
 """Run with: python -m unittest discover -s tests -p 'test_editor_quality.py'."""
 import unittest
+from unittest.mock import patch
 import editor_engine as engine
+import editor_fulltext
 
 class QualityGateTests(unittest.TestCase):
     def setUp(self):
@@ -34,6 +36,21 @@ class QualityGateTests(unittest.TestCase):
     def test_abstract_only_cannot_verify_central_claim(self):
         self.refs[0]["evidence_scope"]="abstract_only"
         self.assertFalse(engine.validate_claude_review(self.review([]),self.refs))
+    def test_fulltext_enrichment_no_network(self):
+        with patch.object(editor_fulltext,"fetch_open_fulltext",return_value=None) as lookup:
+            enriched=editor_fulltext.enrich_fulltexts(self.refs)
+        lookup.assert_called_once()
+        self.assertEqual(enriched[0]["evidence_scope"],"abstract_only")
+        self.assertEqual(self.refs[0]["evidence_scope"],"full_text")
+
+    def test_fulltext_enrichment_verified(self):
+        full={"pmcid":"PMC12345","source":"Europe PMC fullTextXML",
+              "sections":[{"section":"Results","text":"Observed association."}]}
+        with patch.object(editor_fulltext,"fetch_open_fulltext",return_value=full):
+            enriched=editor_fulltext.enrich_fulltexts(self.refs)
+        self.assertEqual(enriched[0]["evidence_scope"],"full_text")
+        self.assertEqual(enriched[0]["full_text"]["pmcid"],"PMC12345")
+
     def test_counts(self):
         self.assertEqual(engine.review_issue_counts(self.review(["critical: A","caution: B","editorial: C"])),
                          {"critical":1,"caution":1,"editorial":1})
