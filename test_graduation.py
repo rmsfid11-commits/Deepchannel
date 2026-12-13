@@ -142,3 +142,89 @@ class DatabaseChecks(unittest.TestCase):
                 self.assertEqual((status['spent'],status['passed'],status['done'],status['reserved']),(700,1,1,0))
                 self.assertEqual(status['pending'],2)
                 self.assertEqual(e.allocate_topic(db,job)[2],2)
+
+class RecoveryChecks(unittest.TestCase):
+    def setUp(self):
+        import os,tempfile,pgserver,psycopg
+        from unittest.mock import patch
+        from flask import Flask
+        import editor_exam as exam,editor_queue as queue
+        self.server=pgserver.get_server(tempfile.mkdtemp(dir='/tmp'))
+        self.connect=lambda:psycopg.connect(self.server.get_uri())
+        self.x=exam
+        self.q=queue
+        env=patch.dict(os.environ,OPENAI_API_KEY="mock",ANTHROPIC_API_KEY="mock")
+        env.start()
+        self.addCleanup(env.stop)
+        app=Flask(__name__)
+        exam.register(app,self.connect,e,queue)
+        self.client=app.test_client()
+        with self.connect() as db:
+            queue.init(db)
+            self.job=exam.start(db,e)
+            self.frozen=db.execute("SELECT frozen FROM editor_exams").fetchone()[0]
+            db.execute("UPDATE editor_jobs SET state='running'")
+    def info(self):
+        return self.client.get("/graduation").json["exam"]
+    def post(self,data):
+        return self.client.post("/graduation",json=data,headers={"Origin":"https://deepchannel.onrender.com"})
+
+    def test_classify_retry_settle(self):
+        import io,json,urllib.error
+        from unittest.mock import patch
+        def error(status,kind):
+            body=json.dumps(dict(error=dict(type=kind))).encode()
+            return urllib.error.HTTPError("https://example.invalid",status,"test",{},io.BytesIO(body))
+        ref,a,v=sample()
+        ok=io.BytesIO(json.dumps(dict(choices=[dict(message=dict(content="{}"))],usage=dict(prompt_tokens=50,completion_tokens=10))).encode())
+        claude=io.BytesIO(json.dumps(dict(stop_reason="end_turn",content=[dict(type="text",text=json.dumps(v))],usage=dict(input_tokens=20,output_tokens=10))).encode())
+        with self.x.scope(self.connect,self.job,self.frozen),patch("time.sleep") as sleep:
+            with patch.object(e.urllib.request,'urlopen',side_effect=[error(429,'rate_limit_error'),error(500,'server_error'),ok]):
+                e.chat('demo',{})
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[2,4])
+            with patch.object(e.urllib.request,'urlopen',side_effect=[error(529,'overloaded_error'),claude]):
+                e.claude_review(a,[ref],'test','test')
+            for status,kind,tries in [(429,'insufficient_quota',1),(429,'credit_balance_exhausted',1),
+                                      (401,'auth',1),(400,'invalid',1),(503,'unavailable',3)]:
+                with patch.object(e.urllib.request,'urlopen',side_effect=[error(status,kind) for _ in range(tries)]) as api:
+                    with self.assertRaises(self.x.Hold):e.chat('demo',{})
+                    self.assertEqual(api.call_count,tries)
+                    self.assertEqual(self.info()['reserved'],0)
+            self.assertEqual(self.info()['spent'],90)
+            self.assertEqual(self.x.retry_delay({'Retry-After':'12'},0),12)
+
+    def test_timeout_and_admin_resume(self):
+        from unittest.mock import patch
+        from psycopg.types.json import Jsonb
+        ref,a,v=sample()
+        e.bind_review(v,a,[ref])
+        with self.connect() as db:
+            db.execute("UPDATE editor_jobs SET completed=1,passed=1")
+            db.execute("UPDATE editor_exams SET spent=12345")
+            db.execute("INSERT INTO editorial_cycles(category,status,result) VALUES('sample','completed',%s)",
+                       (Jsonb(dict(job_id=str(self.job),slot_no=1,search_started=True,article=a,
+                           sources=[ref],review=v,passed=True,fulltext_count=1)),))
+            expected=e.allocate_topic(db,self.job)
+        with patch.object(e,"sources",return_value=[ref]),patch.object(e,"search_open_fulltext_candidates",return_value=[]),patch.object(
+            e,"retrieve_batch",return_value=[ref]),patch.object(e.urllib.request,"urlopen",side_effect=TimeoutError()) as api,patch.object(e.logging,"exception"):
+            self.q.tick(self.connect)
+            self.q.tick(self.connect)
+            self.assertEqual(api.call_count,1)
+        x=self.info()
+        self.assertEqual(x['state'],'held')
+        self.assertGreater(x['reserved'],0)
+        data=dict(action='resume',id=self.job,hold=x['hold'],reserved=x['reserved'],spent=x['spent'],confirm=True)
+        for bad in [dict(confirm=False),dict(reserved=0),dict(hold="stale")]:
+            self.assertEqual(self.post({**data,**bad}).status_code,409)
+        self.assertEqual(self.post(data).status_code,200)
+        self.assertEqual(self.post(data).status_code,409)
+        y=self.info()
+        self.assertEqual((y['done'],y['passed'],y['state'],y['limit']),(1,1,'queued',3000000))
+        self.assertEqual(y['papers'],x['papers'])
+        self.assertEqual((y['spent'],y['reserved'],y['assumed']),(12345+x['reserved'],0,x['reserved']))
+        with self.connect() as db:
+            self.assertEqual(e.allocate_topic(db,self.job),expected)
+            db.execute("UPDATE editor_jobs SET state='held',updated=now()")
+            db.execute("UPDATE editor_exams SET spent=3000000")
+        self.assertIsNone(self.info()['hold'])
+        self.assertEqual(self.post(data).status_code,409)
