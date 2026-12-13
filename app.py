@@ -313,6 +313,10 @@ def editor_quality():
                 cohort='instrumented' if instrumented else 'legacy',
                 verification=result.get('verification_status','unknown'),
                 fulltext_count=result.get('fulltext_count'),
+                job=result.get('job_id'),slot=result.get('slot_no'),
+                failed_stage=result.get('failed_stage'),failure=result.get('retrieval_outcome') or result.get('error'),
+                discovery=result.get('discovery',{}),
+                reasons=(result.get('rejection_reasons') or editor_engine.rejection_reasons(result)) if status=='completed' else [],
                 passed=result.get('passed'),published=result.get('published',False),
                 metrics=display_metrics,
                 unresolved_issues=normalized_issues,
@@ -545,3 +549,6 @@ editor_growth.register(app,library_db)
 
 import editor_exam
 editor_exam.register(app,library_db,editor_engine,editor_queue)
+
+import consistency_job
+consistency_job.start(library_db)

@@ -44,7 +44,7 @@ def start(db,engine):
     db.execute("INSERT INTO editor_exams(job,frozen) VALUES(%s,%s)",(jid,Jsonb(frozen)))
     # Persist the complete plan before the first paid call.
     for slot in range(1,21):
-        engine.allocate_topic(db,jid,slot)
+        engine.allocate_topic(db,jid,slot,balanced=True)
     return jid
 
 @contextmanager
@@ -336,7 +336,14 @@ def register(app,connect,engine,queue):
                     return jsonify(error="대조 상태를 새로 확인하세요."),409
                 db.execute("UPDATE editor_exams SET decisions=decisions || %s WHERE job=%s",
                            (Jsonb({item["key"]:data["value"]}),job))
-                return jsonify(exam=overview(db,engine,job))
+                updated=overview(db,engine,job)
+                paper=next(p for p in updated["papers"] if any(i["key"]==item["key"] for i in p["items"]))
+                gate="approved" if all(i["value"]=="ok" for i in paper["items"]) else "pending"
+                changed=db.execute("""UPDATE editorial_cycles SET result=jsonb_set(result,'{lesson_gate}',to_jsonb(%s::text))
+                    WHERE id=%s AND result ? 'lesson_gate'""",(gate,paper["cid"]))
+                if changed.rowcount and gate=="pending":
+                    engine.editor_memory.withdraw(db,paper["cid"])
+                return jsonify(exam=updated)
         except ValueError as exc:
             return jsonify(error="설정과 입력값을 확인하세요."),400
         except Exception:

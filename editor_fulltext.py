@@ -61,6 +61,28 @@ def extract_sections(root):
     ranked=sorted(enumerate(sections),key=lambda pair:(priority(pair[1]),pair[0]))
     return [section for _,section in ranked[:8]]
 
+def article_identity(article):
+    """Only the primary article's own identifiers may authenticate its body."""
+    meta=article.find("./front/article-meta")
+    if article.tag!="article" or meta is None or article.find("./body") is None:
+        return None
+    dois=set()
+    pmcs=set()
+    for node in meta.findall("article-id"):
+        kind=node.get("pub-id-type","").lower()
+        value=(node.text or "").strip()
+        if kind=="doi":
+            dois.add(re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)","",value.lower()))
+        if kind in ("pmc","pmcid"):
+            pmcs.add("PMC"+value.upper().removeprefix("PMC"))
+    if len(dois)!=1 or len(pmcs)!=1:
+        return None
+    doi=dois.pop()
+    pmc=pmcs.pop()
+    if re.fullmatch(r"10\.[0-9]+/\S+",doi) and re.fullmatch(r"PMC[0-9]+",pmc):
+        return pmc,doi
+    return None
+
 def _europe_fulltext(ref):
     """Retrieve a real Europe PMC open full-text XML; never label an abstract as full text."""
     doi=ref["url"].removeprefix("https://doi.org/")
@@ -79,6 +101,8 @@ def _europe_fulltext(ref):
             if len(raw)>1800000:
                 return None  # Never parse or silently verify truncated XML
         root=ET.fromstring(raw)
+        if article_identity(root)!=(pmcid,doi.strip().lower()):
+            return None
         sections=extract_sections(root)
         if not sections:
             return None
@@ -108,10 +132,10 @@ def _ncbi_xml(ids):
         meta=article.find("./front/article-meta")
         if meta is None or article.find("./body") is None:
             continue
-        pmcid=meta.findtext("article-id[@pub-id-type='pmcid']","").strip()
-        doi=meta.findtext("article-id[@pub-id-type='doi']","").strip()
-        if pmcid not in {"PMC"+i for i in ids} or not re.fullmatch(r"10\.[0-9]+/\S+",doi):
+        identity=article_identity(article)
+        if not identity or identity[0] not in {"PMC"+i for i in ids}:
             continue
+        pmcid,doi=identity
         sections=extract_sections(article)
         if not sections:
             continue
@@ -124,9 +148,9 @@ def _ncbi_xml(ids):
                                          extraction_scope="selected_sections_not_complete_paper")))
     return found
 
-def _ncbi_search(terms,limit):
+def _ncbi_search(terms,limit,offset=0,*,trace=None,seen=()):
     query=" AND ".join(f'"{w}"[Title/Abstract]' for w in terms)+" AND open access[filter]"
-    params=urllib.parse.urlencode(dict(db="pmc",term=query,retmode="json",retmax=min(limit,8),tool="DeepChannelResearch"))
+    params=urllib.parse.urlencode(dict(db="pmc",term=query,retmode="json",retstart=offset,retmax=min(limit,8),tool="DeepChannelResearch"))
     try:
         req=urllib.request.Request(NCBI+"esearch.fcgi?"+params,headers={"User-Agent":USER_AGENT})
         with urllib.request.urlopen(req,timeout=15) as response:
@@ -135,19 +159,25 @@ def _ncbi_search(terms,limit):
             raise ValueError("PMC search error")
         ids=[i for i in result["idlist"] if re.fullmatch("[0-9]+",i)]
         candidates=[]
-        errors=0
-        for offset in range(0,len(ids),3):
+        errors=consecutive=0
+        consumed=0
+        for start in range(0,len(ids),3):
             time.sleep(0.4)
             try:
-                batch=_ncbi_xml(ids[offset:offset+3])
+                batch=_ncbi_xml(ids[start:start+3])
+                consumed=min(start+3,len(ids))
             except (OSError,ValueError,ET.ParseError):
                 errors+=1
+                consecutive+=1
+                if consecutive>=2:break
                 continue
+            consecutive=0
             candidates.extend(x for x in batch if x["title"] and len(x["abstract"])>=100)
-            if len(candidates)>=3:
+            if sum(x["url"].lower() not in seen for x in candidates)>=3:
                 break
         if not candidates and errors:
             raise ValueError("PMC article retrieval incomplete")
+        if trace is not None:trace["ncbi_next"]=offset+consumed
         logging.info("NCBI PMC verified candidates=%d",len(candidates))
         return candidates[:limit]
     except (OSError,ValueError,KeyError,ET.ParseError) as exc:
@@ -162,36 +192,56 @@ def fetch_open_fulltext(ref):
         try:
             time.sleep(0.4)
             for item in _ncbi_xml([pmcid[3:]]):
-                if item["url"].lower()==ref["url"].lower():
+                if item["pmcid"]==pmcid and item["url"].lower()==ref["url"].lower():
                     return item["full_text"]
         except (OSError,ValueError,ET.ParseError) as exc:
             logging.warning("NCBI PMC XML failed %s %s",pmcid,type(exc).__name__)
     return None
 
-def search_open_fulltext_candidates(query,limit=8):
+def search_open_fulltext_candidates(query,limit=8,*,page=1,trace=None,seen=(),ncbi_offset=0):
     """Find DOI-bearing, openly accessible PMC articles before the editorial draft."""
     # The editor appends an editorial angle, not part of the topic.
     topic=re.sub(r"\s+(?:systematic review|longitudinal evidence|limitations replication|practical intervention|cross cultural evidence|recent advances)$","",query.strip(),flags=re.I)
+    if page not in (1,2,3):raise ValueError("Invalid discovery page")
     terms=re.findall(r"[A-Za-z][A-Za-z-]*",topic)[:6]
     if not terms:
         return []
+    def ncbi():
+        offset=ncbi_offset
+        if trace is not None:trace.update(provider="NCBI",offset=offset)
+        return _ncbi_search(terms,limit,offset,trace=trace,seen=seen)
+    if page==3:return ncbi()
+    if trace is not None:trace["provider"]="Europe PMC"
     scoped=" AND ".join(f'(TITLE:"{word}" OR ABSTRACT:"{word}")' for word in terms)
     params=urllib.parse.urlencode({"query":scoped+" AND OPEN_ACCESS:Y AND IN_PMC:Y AND HAS_ABSTRACT:Y",
-                                   "format":"json","resultType":"core","pageSize":min(limit,20)})
+                                   "format":"json","resultType":"core","pageSize":min(limit,20),"cursorMark":"*"})
+    used={u.strip().lower() for u in seen}
+    fields=dict(urllib.parse.parse_qsl(params))
+    visited=set()
     try:
-        records=_get_json(EUROPE_PMC+"/search?"+params,timeout=30,retries=1).get("resultList",{}).get("result",[])
-        candidates=[]
-        for item in records:
-            doi=(item.get("doi") or "").strip()
-            abstract=re.sub(r"<[^>]+>"," ",item.get("abstractText") or "").strip()
-            if doi and len(abstract)>=100 and item.get("pmcid"):
-                candidates.append({"title":item.get("title") or "", "url":"https://doi.org/"+doi,
-                                   "abstract":abstract[:3500],"pmcid":item["pmcid"]})
-        if candidates:
-            return candidates
+        # One extra page on a duplicate-only first attempt. No repeated cursor.
+        for number in range(1,3):
+            cursor=fields["cursorMark"]
+            if not cursor or cursor in visited:break
+            visited.add(cursor)
+            response=_get_json(EUROPE_PMC+"/search?"+urllib.parse.urlencode(fields),timeout=30,retries=1)
+            fields["cursorMark"]=response.get("nextCursorMark")
+            if number<page:continue
+            records=response.get("resultList",{}).get("result",[])
+            candidates=[]
+            for item in records:
+                doi=(item.get("doi") or "").strip()
+                abstract=re.sub(r"<[^>]+>"," ",item.get("abstractText") or "").strip()
+                if doi and len(abstract)>=100 and item.get("pmcid"):
+                    candidates.append({"title":item.get("title") or "", "url":"https://doi.org/"+doi,
+                                       "abstract":abstract[:3500],"pmcid":item["pmcid"]})
+            fresh=sum(x["url"].lower() not in used for x in candidates)
+            if trace is not None:
+                trace.setdefault("pages",[]).append(dict(page=number,total=len(candidates),fresh=fresh))
+            if fresh:return candidates
     except (OSError,ValueError,KeyError) as exc:
         logging.warning("Europe PMC open access discovery unavailable: %s: %s",type(exc).__name__,str(exc)[:180])
-    return _ncbi_search(terms,limit)
+    return ncbi()
 
 def enrich_fulltexts(refs):
     enriched=[]

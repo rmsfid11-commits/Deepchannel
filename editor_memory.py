@@ -32,16 +32,33 @@ def remember(db, category, cycle_id, lessons):
         if not isinstance(lesson,str) or not lesson.strip():continue
         key=hashlib.sha256((category+'\n'+normalize(lesson)).encode()).hexdigest()
         db.execute("""INSERT INTO editorial_memory(id,lesson,scope,evidence)
-        VALUES (%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET evidence=
+        VALUES (%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET
+        state=CASE WHEN editorial_memory.state='withdrawn' THEN 'candidate' ELSE editorial_memory.state END,
+        evidence=
         CASE WHEN editorial_memory.evidence @> EXCLUDED.evidence THEN editorial_memory.evidence
         ELSE editorial_memory.evidence || EXCLUDED.evidence END""",
         (key,lesson.strip(),category,Jsonb([cycle_id])))
+
+def withdraw(db,cid):
+    """Drop this contribution only. Preserve shared evidence and historical rows."""
+    rows=db.execute("""UPDATE editorial_memory m SET
+        evidence=(SELECT coalesce(jsonb_agg(v ORDER BY n),'[]'::jsonb)
+                  FROM jsonb_array_elements(m.evidence) WITH ORDINALITY a(v,n)
+                  WHERE v<>to_jsonb(%s::bigint)),
+        state=CASE WHEN jsonb_array_length(evidence)=1 AND state IN ('candidate','verified') THEN 'withdrawn' ELSE state END
+        WHERE evidence @> jsonb_build_array(%s::bigint) RETURNING id,state""",(cid,cid))
+    ids=[k for k,state in rows if state=='withdrawn']
+    if ids and db.execute("SELECT to_regclass('public.editorial_memory_merges')").fetchone()[0]:
+        db.execute("""UPDATE editorial_memory_merges SET state='withdrawn'
+            WHERE state IN ('candidate','verified') AND members ?| %s::text[]""",(ids,))
 
 def backfill(db):
     init(db)
     db.execute("CREATE INDEX IF NOT EXISTS editorial_memory_evidence_gin ON editorial_memory USING gin(evidence jsonb_path_ops)")
     for cid,category,lessons in db.execute("""SELECT id,category,result->'lessons'
-      FROM editorial_cycles c WHERE status='completed' AND result->>'passed'='true' AND NOT EXISTS (SELECT 1 FROM editorial_memory m WHERE m.evidence @> jsonb_build_array(c.id)) ORDER BY c.id""").fetchall():
+      FROM editorial_cycles c WHERE status='completed' AND result->>'passed'='true'
+        AND (NOT (result ? 'exam_version') OR result->>'lesson_gate'='approved')
+        AND NOT EXISTS (SELECT 1 FROM editorial_memory m WHERE m.evidence @> jsonb_build_array(c.id)) ORDER BY c.id FOR UPDATE OF c""").fetchall():
         if isinstance(lessons,list):remember(db,category,cid,lessons)
 
 def retrieve(db,category,limit=5):

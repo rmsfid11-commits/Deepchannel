@@ -334,10 +334,15 @@ async function serverJobs(action,count){
  return d;
 }
 const stageNames={source_search:'근거 검색',memory_retrieval:'기억 검색',draft_generation:'GPT 초안 작성',independent_review:'GPT 자체 검토',claude_review:'Claude 독립 검증',evidence_revision:'근거 기반 수정',database_commit:'DB 저장'};
+let lastFinishedJob;
 async function serverRefresh(){
  try{
  const d=await serverJobs(),j=d.jobs[0],status=document.getElementById('serverStatus'),p=document.getElementById('serverProgress'),stage=document.getElementById('serverStage'),container=document.getElementById('serverArticles');
  if(!j){status.textContent='아직 서버 작업 없음';p.value=0;return}
+ if(j.state==='finished' && lastFinishedJob!==j.id){
+   lastFinishedJob=j.id;
+   document.getElementById('qualityRefresh')?.click();
+ }
  p.max=j.total;p.value=j.completed+j.failed;
  status.textContent='작업 #'+j.id+' | '+j.state+' | '+(j.completed+j.failed)+'/'+j.total+' 처리 | 연구 완료 '+j.completed+' | 통과 '+j.passed+' | 실패 '+j.failed+' | 재시도 '+j.attempts+(j.error?' | 최근 오류 '+j.error:'');
  const active=j.active_cycle;
@@ -446,11 +451,17 @@ benchRefresh().catch(e=>document.getElementById('benchStatus').textContent=e.mes
    summary.textContent='새 검증 체계: '+modern.total+'건 (완료 '+modern.completed+', 독립 검증 '+modern.independently_reviewed+', 통과 '+modern.accepted+', 미해결 '+modern.unresolved+', 통과율 '+rate+') | 기존 기록: '+legacy.total+'건 (새 체계 통과율 계산에서 제외)';
    const items=Array.isArray(data.items)?data.items:[];
    details.textContent=items.length?items.map(function(x){
-    const m=x.metrics||{};
+    const m=x.metrics||{}, d=x.discovery||{};
+    const labels={no_new_candidates:'신규 후보 없음',no_verified_body:'확인된 원문 없음',no_eligible_passage:'적합한 결과 구절 없음',provider_unavailable:'검색 제공자 응답 실패'};
+    const reason=[x.failed_stage,labels[x.failure]||x.failure,...(x.reasons||[])].filter(Boolean).join(' · ');
     const issues=(x.unresolved_issues||[]).map(function(v){return typeof v==='string'?v:(v.severity+': '+v.detail)}).join(' / ');
     return (x.cohort==='instrumented'?'[새 체계] ':'[기존 기록] ')+'#'+x.id+' '+x.category+' | '+x.status+' | '+x.verification+' | '+(x.passed?'통과':'미통과')+
       '\n검증 '+(m.review_rounds??'미집계')+'회, GPT '+(m.openai_calls??'미집계')+'회, Claude '+(m.claude_calls??'미집계')+'회, 원문 확보 '+(x.fulltext_count??'미집계')+'건, Critical '+(m.open_critical??'미집계')+'건, Caution '+(m.open_caution??'미집계')+'건'+
       (m.first_review_counts?'\n최초 검증: Critical '+m.first_review_counts.critical+'건, Caution '+m.first_review_counts.caution+'건, Editorial '+m.first_review_counts.editorial+'건':'') +
+      (x.job?'\n작업 #'+x.job+' · 순번 '+(x.slot??'—'):'')+
+      (d.attempt?' · 시도 '+d.attempt+' · '+d.strategy+' · '+(d.provider||'—')+' · 신규 '+(d.candidates??'—')+' · 중복 '+(d.duplicates??'—'):'')+
+      (d.batch_errors?.length?' · 일괄 조회 오류 '+d.batch_errors.join(', '):'')+
+      (reason?'\n판정 사유: '+reason:'')+
       (issues?'\n미해결: '+issues:'');
    }).join('\n\n'):'조회된 연구가 없습니다.';
   }catch(e){
