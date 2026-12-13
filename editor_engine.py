@@ -33,8 +33,11 @@ def chat(system,data,schema=None,model='gpt-4.1-mini'):
       data=json.dumps({"model":model,"response_format":({"type":"json_schema","json_schema":{"name":"editor_review","strict":True,"schema":schema}} if schema else {"type":"json_object"}),
       "messages":[{"role":"system","content":system},{"role":"user","content":json.dumps(data,ensure_ascii=False)}],
       "temperature":0,"max_tokens":3500}).encode(),headers={"Authorization":"Bearer "+os.environ["OPENAI_API_KEY"],"Content-Type":"application/json"})
+    import editor_exam
+    rid=editor_exam.reserve(req)
     with urllib.request.urlopen(req,timeout=75) as res: obj=json.load(res)
     usage=dict(obj.get("usage") or {})
+    editor_exam.settle(rid,usage)
     usage["requested_model"]=model
     usage["response_model"]=obj.get("model")
     return json.loads(obj["choices"][0]["message"]["content"]),usage
@@ -862,6 +865,8 @@ def claude_review(article,refs,category,query,previous=None):
         req=urllib.request.Request("https://api.anthropic.com/v1/messages",
           data=json.dumps(payload).encode(),headers={"x-api-key":os.environ["ANTHROPIC_API_KEY"],
           "anthropic-version":"2023-06-01","content-type":"application/json"})
+        import editor_exam
+        rid=editor_exam.reserve(req)
         try:
             with urllib.request.urlopen(req,timeout=120) as res: response=json.load(res)
         except urllib.error.HTTPError as exc:
@@ -875,6 +880,7 @@ def claude_review(article,refs,category,query,previous=None):
             if exc.code in (400,401,403,404,422):
                 raise ClaudePermanentError("Claude API HTTP %s: %s"%(exc.code,error_type)) from None
             raise RuntimeError("Claude API HTTP %s: %s"%(exc.code,error_type)) from None
+        editor_exam.settle(rid,response.get("usage"),True)
         reason=response.get("stop_reason")
         if reason=="refusal":
             raise ClaudePermanentError("Claude reviewer refused request")
@@ -970,13 +976,13 @@ def plan_topic(topics,base,position,weak):
     cat,query=topics[base%len(topics)]
     return cat,query,False
 
-def allocate_topic(db,job_id):
+def allocate_topic(db,job_id,slot=None):
     # The engine session lock serializes allocations. An attempt never consumes another slot.
     db.execute("""CREATE TABLE IF NOT EXISTS editor_slots(
         seq bigserial PRIMARY KEY, job bigint, slot integer, category text NOT NULL,
         query text NOT NULL, extra boolean NOT NULL, weak text, UNIQUE(job,slot))""")
     if job_id is not None:
-        slot=db.execute("SELECT completed+failed+1 FROM editor_jobs WHERE id=%s",(job_id,)).fetchone()[0]
+        slot=slot or db.execute("SELECT completed+failed+1 FROM editor_jobs WHERE id=%s",(job_id,)).fetchone()[0]
         previous=db.execute("SELECT category,query,slot FROM editor_slots WHERE job=%s AND slot=%s",(job_id,slot)).fetchone()
         if previous:return previous
     else:
@@ -997,6 +1003,9 @@ def allocate_topic(db,job_id):
     return cat,query,slot
 
 def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
+    import editor_exam
+    exam=editor_exam.active.get()
+    if exam and (publish or exam[1]!=job_id):raise editor_exam.Hold("시험 실행 경로 불일치")
     if not os.getenv("OPENAI_API_KEY"): raise RuntimeError("API key missing")
     with connect() as db:
         init(db)
@@ -1022,7 +1031,7 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             db.execute("UPDATE editorial_cycles SET status='running' WHERE id=%s",(cid,))
         else:
             cid=db.execute("INSERT INTO editorial_cycles(category,status) VALUES (%s,'running') RETURNING id",(cat,)).fetchone()[0]
-    result=dict(checkpoint) if can_resume else {"engine_version":"1.12.2","writer_model":WRITER_MODEL,"review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
+    result=dict(checkpoint) if can_resume else {"engine_version":"1.12.3","writer_model":WRITER_MODEL,"review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
     result["slot_no"]=slot
     if job_id is not None: result["job_id"]=str(job_id)
     if can_resume:
@@ -1050,6 +1059,7 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             review=result["gpt_review"]
             logging.info("Resuming editorial cycle %s from saved article and GPT review",cid)
         else:
+            result["search_started"]=True
             stage("source_search")
             refs=sources(query,seen)
             result['query']=query
@@ -1084,9 +1094,12 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             result["evidence_brief"]=brief
             stage("memory_retrieval")
             with connect() as db:
-                editor_memory.backfill(db)
+                if not exam:editor_memory.backfill(db)
                 result["fact_checks"]=fact_checks(result["evidence_brief"])
-                selected,result["lesson_selection"]=risk_lessons(db,cat,result["fact_checks"])
+                if exam:
+                    selected,result["lesson_selection"]=rank_lessons(exam[2]["pools"][cat],result["fact_checks"],{})
+                    result["exam_version"]=exam[2]["signature"]
+                else:selected,result["lesson_selection"]=risk_lessons(db,cat,result["fact_checks"])
             result["prior_lessons"]=[x[1] for x in selected]
             result["memory_ids"]=[x[0] for x in selected]
             stage("draft_generation")
@@ -1212,12 +1225,14 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
         result["passed"]=passed
         result["archive_state"]="candidate" if passed else "needs_revision"
         result["published"]=False
+        if exam and passed:editor_exam.checklist(__import__(__name__),result)
         stage("database_commit")
         with connect() as db:
             if passed:
                 editor_memory.remember(db,cat,cid,lessons)
             if publish and passed:
                 result["published"]=bool(db.execute("INSERT INTO lifeos_editions VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING day",(day,Jsonb([article]))).fetchone())
+            editor_exam.complete(db,result)
             db.execute("UPDATE editorial_cycles SET status='completed',result=%s WHERE id=%s",(Jsonb(result),cid))
         result["stage_seconds"]["database_commit"]=round(time.monotonic()-stage_started,2)
         return {"id":cid,"category":cat,**result}
@@ -1227,5 +1242,5 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
         elapsed=result.setdefault("stage_seconds",{})
         elapsed[result["failed_stage"]]=round(elapsed.get(result["failed_stage"],0)+time.monotonic()-stage_started,2)
         logging.exception("Editorial cycle %s failed at %s",cid,result["failed_stage"])
-        with connect() as db: db.execute("UPDATE editorial_cycles SET status='failed',result=%s WHERE id=%s",(Jsonb(result),cid))
+        with connect() as db: db.execute("UPDATE editorial_cycles SET status='failed',result=%s WHERE id=%s AND status!='completed'",(Jsonb(result),cid))
         raise
