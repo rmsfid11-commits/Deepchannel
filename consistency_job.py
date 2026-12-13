@@ -3,7 +3,7 @@ import logging,os,threading
 from psycopg.types.json import Jsonb
 import review_consistency as c
 
-APPROVED={}
+APPROVED={'360': 'aa503dd5ca3782ad19fc45734ad0a60a40eb5d26f9faa3829292d50349aa68a4', '364': '441998cb2f5af372b565d9223140d1b338996e1fbe90d2a5dff1add48d0a08a1', '365': '090d07aeed61db45d3a32985cf235c5fd385ddffc6371e84298aa188e209c1ab', '378': '736fea65c9fbb796cf4c1c85963f65d84a2ec1589b8b75a7e686d0d4e6416497', '386': 'f5153fd8e416b16a3e157cb7942a558b0f29a36019878c32e536e48ab4dc1b5e'}
 def run(connect,expected):
     with connect() as db:
         db.execute("SET TRANSACTION READ ONLY")
