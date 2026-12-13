@@ -34,10 +34,8 @@ def chat(system,data,schema=None,model='gpt-4.1-mini'):
       "messages":[{"role":"system","content":system},{"role":"user","content":json.dumps(data,ensure_ascii=False)}],
       "temperature":0,"max_tokens":3500}).encode(),headers={"Authorization":"Bearer "+os.environ["OPENAI_API_KEY"],"Content-Type":"application/json"})
     import editor_exam
-    rid=editor_exam.reserve(req)
-    with urllib.request.urlopen(req,timeout=75) as res: obj=json.load(res)
+    obj=editor_exam.provider_json(req,75)
     usage=dict(obj.get("usage") or {})
-    editor_exam.settle(rid,usage)
     usage["requested_model"]=model
     usage["response_model"]=obj.get("model")
     return json.loads(obj["choices"][0]["message"]["content"]),usage
@@ -866,9 +864,8 @@ def claude_review(article,refs,category,query,previous=None):
           data=json.dumps(payload).encode(),headers={"x-api-key":os.environ["ANTHROPIC_API_KEY"],
           "anthropic-version":"2023-06-01","content-type":"application/json"})
         import editor_exam
-        rid=editor_exam.reserve(req)
         try:
-            with urllib.request.urlopen(req,timeout=120) as res: response=json.load(res)
+            response=editor_exam.provider_json(req,120,True)
         except urllib.error.HTTPError as exc:
             try:
                 detail=json.loads(exc.read(4096).decode("utf-8","replace")).get("error",{})
@@ -880,7 +877,6 @@ def claude_review(article,refs,category,query,previous=None):
             if exc.code in (400,401,403,404,422):
                 raise ClaudePermanentError("Claude API HTTP %s: %s"%(exc.code,error_type)) from None
             raise RuntimeError("Claude API HTTP %s: %s"%(exc.code,error_type)) from None
-        editor_exam.settle(rid,response.get("usage"),True)
         reason=response.get("stop_reason")
         if reason=="refusal":
             raise ClaudePermanentError("Claude reviewer refused request")
@@ -1031,7 +1027,7 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             db.execute("UPDATE editorial_cycles SET status='running' WHERE id=%s",(cid,))
         else:
             cid=db.execute("INSERT INTO editorial_cycles(category,status) VALUES (%s,'running') RETURNING id",(cat,)).fetchone()[0]
-    result=dict(checkpoint) if can_resume else {"engine_version":"1.12.3","writer_model":WRITER_MODEL,"review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
+    result=dict(checkpoint) if can_resume else {"engine_version":"1.12.4","writer_model":WRITER_MODEL,"review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
     result["slot_no"]=slot
     if job_id is not None: result["job_id"]=str(job_id)
     if can_resume:
