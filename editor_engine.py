@@ -917,7 +917,7 @@ def request_review(payload,article,refs,*,retry=True):
           "anthropic-version":"2023-06-01","content-type":"application/json"})
         import editor_exam
         try:
-            response=editor_exam.provider_json(req,120 if retry else 300,True)
+            response=editor_exam.provider_json(req,120,True)
         except urllib.error.HTTPError as exc:
             try:
                 detail=json.loads(exc.read(4096).decode("utf-8","replace")).get("error",{})
