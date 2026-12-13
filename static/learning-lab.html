@@ -24,6 +24,7 @@
 <div class="summary" role="status"></div>
 <div class="error alert" role="alert"></div>
 <button type="button" class="launch" hidden>졸업 시험 20회 시작 · 유료</button>
+<button type="button" class="resumeExam" hidden>관리자 확인 후 이어서 실행</button>
 <button type="button" class="refresh quiet">상태 새로고침</button>
 <div class="checks"></div>
 </section>
@@ -36,11 +37,13 @@
  const fmt=x=>x.toLocaleString('ko-KR')
  function render(x){
    exam=x;status.replaceChildren();el('error').textContent=''
-   btn.hidden=!!x;box.replaceChildren()
+   btn.hidden=!!x;el("resumeExam").hidden=!x?.hold;box.replaceChildren()
    if(!x){put(status,'p','아직 시작한 시험이 없습니다. 통과한 기사마다 핵심 주장 2~3개를 직접 대조한 뒤 졸업을 판정합니다.');return}
    const label={queued:'대기',running:'진행 중',finished:'종료',held:'안전 중단',cancelled:'취소'}[x.state]||x.state
    put(status,'strong','#'+x.id+' · '+label+' · '+(x.done+x.failed)+'/20 처리 · '+x.grade)
    if(x.error)put(status,'p',x.error,'alert')
+   if(x.assumed)put(status,'p','누적 사용량 중 미확인 예약 전액 반영분 '+fmt(x.assumed)+' 토큰 · 실제 청구량과 다를 수 있습니다.')
+   if(x.hold)put(status,'p','중단 원인을 확인한 뒤 '+(x.done+x.failed+1)+'번째 요청부터 재개할 수 있습니다. 재개 시 예약 '+fmt(x.reserved)+' 토큰을 전액 사용한 것으로 계산합니다.')
    if(x.warning)put(status,'p','200만 토큰 도달 · 반복 검색과 재검수 횟수를 확인하세요.','alert')
    const cards=put(status,'div','','cards')
    for(const [title,value] of [['원문 확보 / 시도',x.attempts?x.found+'/'+x.attempts+' ('+(100*x.found/x.attempts).toFixed(1)+'%)':'대기'],['발행 기준 통과',x.passed+'/20'],['근거 불일치 / 대기',x.bad+' / '+x.pending],['중복 완료 / 발행',x.duplicates+' / '+x.published]]){
@@ -94,6 +97,12 @@
    finally{busy=false;btn.disabled=false}
  }
  btn.onclick=()=>{if(!exam&&confirm('유료 서버 독립 연구 20회를 시작할까요? 최대 300만 토큰이며 모델별 요금이 적용됩니다. 실제 기사는 발행하지 않습니다.'))request({action:'start',budget:3000000,previous:null})}
+ el('resumeExam').onclick=()=>{
+   const x=exam
+   if(!x?.hold||busy)return
+   if(confirm('#'+x.id+' 시험을 '+(x.done+x.failed+1)+'번째 요청부터 이어서 실행할까요? 중단 원인과 공급자 사용 내역을 확인하세요. 미확인 예약 '+fmt(x.reserved)+' 토큰을 전액 반영하며, 누적 '+fmt(x.spent+x.reserved)+' / 3,000,000 토큰에서 유료 호출이 재개됩니다. 마지막 저장 이후의 호출은 반복될 수 있습니다.'))
+     request({action:'resume',id:x.id,hold:x.hold,spent:x.spent,reserved:x.reserved,confirm:true})
+ }
  el('refresh').onclick=()=>request()
  request()
  setInterval(()=>{if(exam&&['running','queued'].includes(exam.state)&&!document.hidden)request()},30000)
