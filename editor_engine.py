@@ -913,6 +913,38 @@ def run(connect,publish=False,job_id=None,inject_failure=False):
             except Exception:
                 logging.exception("Research session lock release failed")
 
+def plan_topic(topics,base,position,weak):
+    if position%4==0 and weak in dict(topics):
+        return weak,dict(topics)[weak]+" evidence gaps practical limitations",True
+    cat,query=topics[base%len(topics)]
+    return cat,query,False
+
+def allocate_topic(db,job_id):
+    # The engine session lock serializes allocations. An attempt never consumes another slot.
+    db.execute("""CREATE TABLE IF NOT EXISTS editor_slots(
+        seq bigserial PRIMARY KEY, job bigint, slot integer, category text NOT NULL,
+        query text NOT NULL, extra boolean NOT NULL, weak text, UNIQUE(job,slot))""")
+    if job_id is not None:
+        slot=db.execute("SELECT completed+failed+1 FROM editor_jobs WHERE id=%s",(job_id,)).fetchone()[0]
+        previous=db.execute("SELECT category,query,slot FROM editor_slots WHERE job=%s AND slot=%s",(job_id,slot)).fetchone()
+        if previous:return previous
+    else:
+        slot=db.execute("SELECT count(*)+1 FROM editor_slots WHERE job IS NULL").fetchone()[0]
+    base,total=db.execute("SELECT count(*) FILTER(WHERE NOT extra),count(*) FROM editor_slots").fetchone()
+    first=db.execute("SELECT weak FROM editor_slots WHERE job=%s ORDER BY slot LIMIT 1",(job_id,)).fetchone()
+    weak=first[0] if first else None
+    if not first and db.execute("SELECT to_regclass('public.learning_fresh')").fetchone()[0]:
+        row=db.execute("""SELECT category FROM learning_fresh
+            WHERE cohort=(SELECT max(cohort) FROM learning_fresh) AND result IS NOT NULL
+            GROUP BY category HAVING count(*)>=2
+            ORDER BY avg(CASE result->>'winner' WHEN 'B' THEN 1.0 WHEN 'tie' THEN 0.5 ELSE 0.0 END),category LIMIT 1""").fetchone()
+        weak=row[0] if row else None
+    cat,query,extra=plan_topic(TOPICS,base,slot,weak)
+    query+=[' systematic review',' longitudinal evidence',' limitations replication',' practical intervention',' cross cultural evidence',' recent advances'][(total//len(TOPICS))%6]
+    db.execute("INSERT INTO editor_slots(job,slot,category,query,extra,weak) VALUES(%s,%s,%s,%s,%s,%s)",
+               (job_id,slot,cat,query,extra,weak))
+    return cat,query,slot
+
 def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
     if not os.getenv("OPENAI_API_KEY"): raise RuntimeError("API key missing")
     with connect() as db:
@@ -920,27 +952,17 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
         # Only the lock owner may mark abandoned cycles interrupted.
         # Never expire an active cycle merely because it has run longer than four minutes.
         db.execute("UPDATE editorial_cycles SET status='interrupted' WHERE status='running'")
+        cat,query,slot=allocate_topic(db,job_id)
         resumed=None
         if job_id is not None:
             resumed=db.execute("""SELECT id,category,result FROM editorial_cycles WHERE status IN ('failed','interrupted')
-              AND result->>'job_id'=%s ORDER BY id DESC LIMIT 1""",(str(job_id),)).fetchone()
-        n=db.execute("SELECT count(*) FROM editorial_cycles").fetchone()[0]
-        cat,query=TOPICS[n%len(TOPICS)]
-        # Every fourth cycle targets a measured weakness; retain broad coverage.
-        if n%4==3 and db.execute("SELECT to_regclass('public.learning_fresh')").fetchone()[0]:
-            weak=db.execute("""SELECT category FROM learning_fresh
-              WHERE cohort=(SELECT max(cohort) FROM learning_fresh) AND result IS NOT NULL
-              GROUP BY category HAVING count(*)>=2
-              ORDER BY avg(CASE result->>'winner' WHEN 'B' THEN 1.0 WHEN 'tie' THEN 0.5 ELSE 0.0 END),category LIMIT 1""").fetchone()
-            if weak:
-                cat,query=next((t for t in TOPICS if t[0]==weak[0]),(cat,query))
-                query+=" evidence gaps practical limitations"
+              AND result->>'job_id'=%s AND (result->>'slot_no'=%s OR (result->>'slot_no' IS NULL AND %s=1))
+              ORDER BY id DESC LIMIT 1""",(str(job_id),str(slot),slot)).fetchone()
         day=datetime.now(timezone(timedelta(hours=9))).date()
         if publish and db.execute("SELECT 1 FROM lifeos_editions WHERE day=%s",(day,)).fetchone(): raise RuntimeError("Edition already exists")
         prior=db.execute("SELECT result->'lessons' FROM editorial_cycles WHERE category=%s AND status='completed' ORDER BY id DESC",(cat,)).fetchall()
         seen={x[0].lower() for x in db.execute("SELECT DISTINCT s->>'url' FROM editorial_cycles CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(result->'sources')='array' THEN result->'sources' ELSE '[]'::jsonb END) s WHERE status='completed'").fetchall() if x[0]}
         seen.update(rejected_urls(db,job_id))
-        query += [' systematic review',' longitudinal evidence',' limitations replication',' practical intervention',' cross cultural evidence',' recent advances'][(n//len(TOPICS))%6]
         checkpoint=resumed[2] if resumed else None
         can_resume=bool(checkpoint and checkpoint.get("article") and checkpoint.get("sources") and checkpoint.get("query") and checkpoint.get("gpt_review"))
         if can_resume:
@@ -949,7 +971,8 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             db.execute("UPDATE editorial_cycles SET status='running' WHERE id=%s",(cid,))
         else:
             cid=db.execute("INSERT INTO editorial_cycles(category,status) VALUES (%s,'running') RETURNING id",(cat,)).fetchone()[0]
-    result=dict(checkpoint) if can_resume else {"engine_version":"1.11.0","writer_model":WRITER_MODEL,"review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
+    result=dict(checkpoint) if can_resume else {"engine_version":"1.12.0","writer_model":WRITER_MODEL,"review_model":os.getenv("EDITOR_REVIEW_MODEL","gpt-4.1")}
+    result["slot_no"]=slot
     if job_id is not None: result["job_id"]=str(job_id)
     if can_resume:
         result["resume_count"]=result.get("resume_count",0)+1
@@ -986,10 +1009,12 @@ def _run_locked(connect,publish=False,job_id=None,inject_failure=False):
             oa_candidates=search_open_fulltext_candidates(topic,limit=16)
             ordered=fresh_candidates(oa_candidates,refs,seen,topic)
             result["duplicate_candidates_skipped"]=len(oa_candidates)+len(refs)-len(ordered)
+            result["fresh_candidate_count"]=len(ordered)
             refs=retrieve_batch(ordered)
             result["fulltext_count"]=sum(r.get("evidence_scope")=="full_text" for r in refs)
             result["fulltext_search_candidates"]=len(oa_candidates)
             if result["fulltext_count"]==0:
+                result["retrieval_outcome"]="no_new_candidates" if not ordered else "no_verified_body"
                 raise RuntimeError("No verified open full text after open-access discovery; research held")
             candidates=refs
             stage("study_selection")
