@@ -96,6 +96,75 @@ def settle(rid,usage,anthropic=False):
             WHERE job=%s AND request_id=%s RETURNING unsafe""",(charge,charge,jid,rid)).fetchone()
     if not row or row[0]:raise Hold("예약 금액 대조 필요")
 
+def release_error(rid):
+    """Clear only the matching reservation after a returned provider error."""
+    connect,jid,_=active.get()
+    with connect() as db:
+        row=db.execute("""UPDATE editor_exams SET reserved=0,request_id=NULL
+            WHERE job=%s AND request_id=%s AND reserved>0 RETURNING job""",(jid,rid)).fetchone()
+        if not row:raise Hold("오류 응답 예약 대조 필요")
+
+def error_policy(status,detail):
+    fields=" ".join(str(detail.get(k) or "") for k in ("type","code","message")).lower()
+    if any(word in fields for word in ("insufficient_quota","credit_balance","credit balance","spend_limit",
+           "usage_limit","billing","insufficient funds","spend limit","usage limit","current quota")):
+        return False,"잔액·사용 한도 확인"
+    if status==429 and "quota" in fields:return False,"사용 한도 확인"
+    if status==429:return True,"속도 제한"
+    if 500<=status<600:return True,"공급자 일시 오류"
+    if status in (401,403):return False,"인증·권한 확인"
+    return False,"요청 설정 확인"
+
+def retry_delay(headers,index):
+    from email.utils import parsedate_to_datetime
+    import time
+    raw=(headers or {}).get("Retry-After")
+    delay=2**(index+1)
+    if raw:
+        try:delay=max(delay,float(raw))
+        except (TypeError,ValueError):
+            try:delay=max(delay,parsedate_to_datetime(raw).timestamp()-time.time())
+            except (TypeError,ValueError,OverflowError):pass
+    return delay
+
+def provider_json(request,timeout,anthropic=False):
+    import time,urllib.request,urllib.error
+    from http.client import IncompleteRead
+    if not active.get():
+        with urllib.request.urlopen(request,timeout=timeout) as response:return json.load(response)
+    for attempt in range(3):
+        rid=reserve(request)
+        try:
+            with urllib.request.urlopen(request,timeout=timeout) as response:obj=json.load(response)
+        except urllib.error.HTTPError as exc:
+            status=exc.code
+            headers=exc.headers
+            try:
+                raw=exc.read(65536)
+            finally:exc.close()
+            try:body=json.loads(raw)
+            except (UnicodeError,ValueError):body={}
+            if not isinstance(body,dict):body={}
+            detail=body.get("error",{})
+            if not isinstance(detail,dict):detail={"message":str(detail)}
+            usage=body.get("usage",detail.get("usage"))
+            if usage is not None:
+                settle(rid,usage,anthropic)
+                raise Hold(f"HTTP {status} · 사용량 정산 완료, 재시도 전 확인 필요") from None
+            release_error(rid)
+            retry,reason=error_policy(status,detail)
+            if not retry:raise Hold(f"HTTP {status} · {reason}") from None
+            if attempt>=2:raise Hold(f"HTTP {status} · {reason} · 재시도 2회 소진") from None
+            delay=retry_delay(headers,attempt)
+            if delay>60:raise Hold(f"HTTP {status} · 공급자 대기 요청 60초 초과") from None
+            time.sleep(delay)
+            continue
+        except (OSError,IncompleteRead,ValueError) as exc:
+            raise Hold("응답 미확인 · 예약 유지 · "+type(exc).__name__) from None
+        if not isinstance(obj,dict):raise Hold("응답 형식 미확인 · 예약 유지")
+        settle(rid,obj.get("usage"),anthropic)
+        return obj
+
 def complete(db,result):
     ctx=active.get()
     if not ctx:return
@@ -125,11 +194,11 @@ def checklist(engine,result):
 
 def overview(db,engine,jid=None,lock=False):
     sql="""SELECT j.id,j.state,j.completed,j.failed,j.passed,j.error,e.spent,e.reserved,
-            e.decisions,e.unsafe,e.frozen->'editions' FROM editor_jobs j JOIN editor_exams e ON e.job=j.id"""
+            e.decisions,e.unsafe,e.frozen->'editions',j.updated FROM editor_jobs j JOIN editor_exams e ON e.job=j.id"""
     row=db.execute(sql+(" WHERE j.id=%s" if jid is not None else " ORDER BY j.id DESC LIMIT 1")+
                    (" FOR UPDATE OF e" if lock else ""),(jid,) if jid is not None else ()).fetchone()
     if not row:return None
-    job,state,done,failed,passed,error,spent,reserved,decisions,unsafe,baseline=row
+    job,state,done,failed,passed,error,spent,reserved,decisions,unsafe,baseline,stamp=row
     rows=db.execute("""SELECT id,status,result FROM editorial_cycles
         WHERE result->>'job_id'=%s ORDER BY id""",(str(job),)).fetchall()
     slots=set()
@@ -183,10 +252,49 @@ def overview(db,engine,jid=None,lock=False):
     elif found*5<attempts*4 or passed<8:grade="미통과"
     elif pending:grade="직접 대조 대기"
     else:grade="졸업"
-    return dict(id=job,state=state,done=done,failed=failed,passed=passed,error=error,spent=spent,
+    can_resume=(state=="held" and not (unsafe or published or duplicates or bad)
+                and spent+reserved<LIMIT and not (error or "").startswith("예산 한도"))
+    return dict(hold=stamp.isoformat() if can_resume else None,assumed=decisions.get("_assumed",0),
+        id=job,state=state,done=done,failed=failed,passed=passed,error=error,spent=spent,
         reserved=reserved,warning=spent>=WARN,limit=LIMIT,grade=grade,found=found,attempts=attempts,
         duplicates=duplicates,published=published,pending=pending,bad=bad,papers=papers,tags=tags,
         reviews=reviews,proposed=proposed,applied=applied,categories=categories)
+
+def resume(db,engine,data):
+    job=data.get("id")
+    if type(job)!=int or data.get("confirm") is not True:
+        return None,"관리자 확인이 필요합니다."
+    db.execute("SELECT pg_advisory_xact_lock(812741)")
+    if not db.execute("SELECT pg_try_advisory_xact_lock(812740)").fetchone()[0]:
+        return None,"작업자가 정리 중입니다. 잠시 후 확인하세요."
+    if not db.execute("SELECT pg_try_advisory_xact_lock(812736)").fetchone()[0]:
+        return None,"다른 연구가 실행 중입니다."
+    if db.execute("SELECT 1 FROM editor_jobs WHERE state IN ('queued','running')").fetchone():
+        return None,"다른 작업이 진행 중입니다."
+    row=db.execute("""SELECT j.state,j.updated,e.frozen,e.spent,e.reserved,e.request_id,e.unsafe
+        FROM editor_jobs j JOIN editor_exams e ON e.job=j.id WHERE j.id=%s FOR UPDATE OF j,e""",(job,)).fetchone()
+    if not row or row[0]!='held':return None,"보류 중인 시험만 재개할 수 있습니다."
+    _,stamp,frozen,spent,reserved,rid,unsafe=row
+    if (data.get('hold')!=stamp.isoformat() or data.get('spent')!=spent or data.get('reserved')!=reserved):
+        return None,"대조한 예산 또는 보류 시점이 변경됐습니다."
+    if unsafe or frozen["signature"]!=fingerprint() or not all(os.getenv(k) for k in ("OPENAI_API_KEY","ANTHROPIC_API_KEY")):
+        return None,"시험 버전·안전 상태·모델 설정을 확인하세요."
+    report=overview(db,engine,job)
+    slot=report["done"]+report["failed"]+1
+    if (report["published"] or report["bad"] or report["duplicates"] or not 1<=slot<=20 or
+        not db.execute("SELECT 1 FROM editor_slots WHERE job=%s AND slot=%s",(job,slot)).fetchone()):
+        return None,"시험 안전 조건 또는 순번을 확인하세요."
+    if ((report.get("error") or "").startswith("예산 한도") or
+            bool(reserved)!=bool(rid) or spent+reserved>=LIMIT):
+        return None,"예약 또는 토큰 한도를 확인하세요."
+    if reserved:
+        # Unknown usage is charged at the full reservation, once, without claiming an invoice.
+        cost=report["assumed"]+reserved
+        db.execute("""UPDATE editor_exams SET spent=spent+reserved,reserved=0,request_id=NULL,
+            decisions=decisions || %s WHERE job=%s""",
+            (Jsonb({"_assumed":cost,"_resume_"+rid:{"tokens":reserved,"slot":slot}}),job))
+    db.execute("UPDATE editor_jobs SET state='queued',error=NULL,updated=now() WHERE id=%s",(job,))
+    return job,None
 
 def register(app,connect,engine,queue):
     from flask import request,jsonify
@@ -214,6 +322,10 @@ def register(app,connect,engine,queue):
                     if data.get("previous")!=last:
                         return jsonify(error="다른 시험이 등록됐습니다. 새로고침하세요."),409
                     return jsonify(id=start(db,engine))
+                if data.get("action")=="resume":
+                    job,error=resume(db,engine,data)
+                    if error:return jsonify(error=error),409
+                    return jsonify(id=job)
                 if data.get("action")!="check" or type(data.get("id"))!=int or data.get("value") not in ("ok","reject","pending"):
                     return jsonify(error="요청을 확인하세요."),400
                 job=data["id"]
