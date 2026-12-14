@@ -35,9 +35,10 @@
  let exam=null,busy=false
  function put(p,tag,str,cls=''){const n=document.createElement(tag);n.className=cls;n.textContent=str;p.append(n);return n}
  const fmt=x=>x.toLocaleString('ko-KR')
+ function canStart(x){return !x||x.state==='cancelled'||(x.state==='finished'&&x.grade==='미통과')}
  function render(x){
    exam=x;status.replaceChildren();el('error').textContent=''
-   btn.hidden=!!x;el("resumeExam").hidden=!x?.hold;box.replaceChildren()
+   btn.hidden=!canStart(x);btn.textContent=x?"새 졸업 시험 20회 시작":"졸업 시험 20회 시작";el("resumeExam").hidden=!x?.hold;box.replaceChildren()
    if(!x){put(status,'p','아직 시작한 시험이 없습니다. 통과한 기사마다 핵심 주장 2~3개를 직접 대조한 뒤 졸업을 판정합니다.');return}
    const label={queued:'대기',running:'진행 중',finished:'종료',held:'안전 중단',cancelled:'취소'}[x.state]||x.state
    put(status,'strong','#'+x.id+' · '+label+' · '+(x.done+x.failed)+'/20 처리 · '+x.grade)
@@ -96,7 +97,7 @@
    }catch(e){btn.hidden=true;el('error').textContent=e.message+' · 상태를 새로고침하세요.';return false}
    finally{busy=false;btn.disabled=false}
  }
- btn.onclick=()=>{if(!exam&&confirm('유료 서버 독립 연구 20회를 시작할까요? 최대 300만 토큰이며 모델별 요금이 적용됩니다. 실제 기사는 발행하지 않습니다.'))request({action:'start',budget:3000000,previous:null})}
+ btn.onclick=()=>{if(!busy&&canStart(exam)&&confirm('유료 서버 독립 연구 20회를 시작할까요? 최대 300만 토큰이며 모델별 요금이 적용됩니다. 실제 기사는 발행하지 않습니다.'))request({action:'start',budget:3000000,previous:exam?.id??null})}
  el('resumeExam').onclick=()=>{
    const x=exam
    if(!x?.hold||busy)return
