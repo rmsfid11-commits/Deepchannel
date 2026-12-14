@@ -316,7 +316,7 @@ def editor_quality():
                 job=result.get('job_id'),slot=result.get('slot_no'),
                 failed_stage=result.get('failed_stage'),failure=result.get('retrieval_outcome') or result.get('error'),
                 discovery=result.get('discovery',{}),
-                reasons=(result.get('rejection_reasons') or editor_engine.rejection_reasons(result)) if status=='completed' else [],
+                reasons=editor_engine.display_rejection_reasons(result) if status=='completed' else [],
                 passed=result.get('passed'),published=result.get('published',False),
                 metrics=display_metrics,
                 unresolved_issues=normalized_issues,
