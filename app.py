@@ -549,6 +549,3 @@ editor_growth.register(app,library_db)
 
 import editor_exam
 editor_exam.register(app,library_db,editor_engine,editor_queue)
-
-import consistency_job
-consistency_job.start(library_db)
