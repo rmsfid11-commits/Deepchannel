@@ -318,6 +318,7 @@ def editor_quality():
                 discovery=result.get('discovery',{}),
                 reasons=editor_engine.display_rejection_reasons(result) if status=='completed' else [],
                 passed=result.get('passed'),published=result.get('published',False),
+                editing=editor_engine.editing_summary(result),
                 metrics=display_metrics,
                 unresolved_issues=normalized_issues,
                 editorial_suggestions=result.get('editorial_suggestions',[])))
