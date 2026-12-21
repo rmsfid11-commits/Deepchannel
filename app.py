@@ -89,6 +89,47 @@ def library():
         app.logger.warning('Library database unavailable')
         return jsonify(error='데이터베이스 연결 실패'),503
 
+# DAILY editorial labels are separate from the research sampling pools.
+from pathlib import Path
+from urllib.parse import urlsplit
+EDITION_DIR = Path(__file__).parent / 'editions'
+EDITION_CATEGORIES = frozenset(('자아·정체성','사고·인지','행동·실행','경제·투자','지식·학습','철학·인생','인간관계','감정·내면','시간·생산성','건강·생활','사업·수익 파이프라인','기술·혁신')) | {
+    '심리·자기계발','생활','과학·기술','사업·창업','직업·업무','여행·경험','문화·예술','사회·환경'
+}
+
+def validate_edition(issue):
+    if not isinstance(issue,dict):
+        raise ValueError('Invalid payload')
+    day,articles = issue.get('day'),issue.get('articles')
+    if not isinstance(day,str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',day):
+        raise ValueError('날짜 오류')
+    try:
+        datetime.strptime(day,'%Y-%m-%d')
+    except ValueError:
+        raise ValueError('날짜 오류') from None
+    if not isinstance(articles,list) or not 1<=len(articles)<=7:
+        raise ValueError('기사 1~7개 필요')
+    seen = set()
+    for i,a in enumerate(articles,1):
+        if not isinstance(a,dict) or not all(isinstance(a.get(k),str) and a[k].strip() and len(a[k])<=12000
+                                             for k in ('title','cat','summary','body','source')):
+            raise ValueError(f'{i}번 기사 필드 오류')
+        if a['cat'] not in EDITION_CATEGORIES:
+            raise ValueError(f'{i}번 기사 분야 오류')
+        try:
+            url=urlsplit(a['source'])
+            valid=url.scheme in ('https','http') and url.hostname and not re.search(r'\s',a['source'])
+        except ValueError:
+            valid=False
+        if not valid:
+            raise ValueError(f'{i}번 기사 출처 오류')
+        for field in ('title','body'):
+            key=(field,' '.join(a[field].casefold().split()))
+            if key in seen:
+                raise ValueError(f'{i}번 기사 중복 ({field})')
+            seen.add(key)
+    return day,articles
+
 # Editorial archive, separate from personal notes.
 @app.route('/editions',methods=['GET','POST'])
 def editions():
@@ -98,33 +139,26 @@ def editions():
             db.execute("INSERT INTO lifeos_editions(day,articles) VALUES (%s,%s) ON CONFLICT DO NOTHING",('2026-12-12',Jsonb(json.loads("[{\"title\":\"목표를 잃어도 삶의 방향을 잃을 필요는 없다\",\"cat\":\"자아·정체성\",\"summary\":\"자율성, 유능감, 관계성을 중심으로 삶의 방향을 재설계한다.\",\"body\":\"자기결정성이론은 자율성, 유능감, 관계성을 기본 심리 욕구로 설명한다. 특정 목표를 달성하는 것과 자신이 가치 있게 여기는 삶을 사는 것은 구분할 필요가 있다.\\n실천: 이번 주 스스로 선택할 행동, 성장시킬 능력, 돌볼 관계를 하나씩 정해 보자.\\n한계: 이 이론만으로 개인의 상실이나 심리적 어려움을 모두 설명할 수는 없다.\",\"source\":\"https://doi.org/10.1037/0003-066X.55.1.68\"},{\"title\":\"40권을 읽는 사람과 40권을 이해하는 사람\",\"cat\":\"지식·학습\",\"summary\":\"반복 읽기보다 기억에서 꺼내는 연습과 분산 학습을 활용한다.\",\"body\":\"Dunlosky 등의 학습기법 검토는 연습 시험과 분산 학습의 활용도를 높게 평가했다. 책을 덮고 핵심 내용을 자신의 말로 설명하는 습관을 만들어 보자.\\n실천: 독서 직후 세 가지 핵심을 기록하고 다음 날 책을 보지 않고 회상한다.\\n한계: 기억력 향상이 반드시 깊은 이해나 판단력 향상을 보장하지는 않는다.\",\"source\":\"https://doi.org/10.1177/1529100612453266\"},{\"title\":\"의지력 대신 행동의 조건을 설계하라\",\"cat\":\"행동·실행\",\"summary\":\"언제 어디서 무엇을 할지 미리 정하는 조건부 실행 계획.\",\"body\":\"실행 의도는 특정 상황과 행동을 연결하는 계획이다. 막연하게 운동하겠다고 결심하는 대신 퇴근 후 운동복으로 갈아입으면 10분 걷겠다고 정하는 방식이다.\\n실천: 오늘 한 가지 행동을 만약 X라면 Y를 한다는 문장으로 작성한다.\\n한계: 환경적 제약이나 지나치게 어려운 목표까지 해결하는 것은 아니다.\",\"source\":\"https://doi.org/10.1016/S0065-2601(06)38002-1\"},{\"title\":\"첫 번째 고객을 찾고 제품을 만들어라\",\"cat\":\"사업·수익 파이프라인\",\"summary\":\"소상공인의 반복 업무를 해결하는 작은 서비스의 수요부터 검증한다.\",\"body\":\"시장조사와 경쟁 분석은 사업 아이디어의 수요와 대안을 파악하는 출발점이다. AI를 활용한 카페 홍보물 제작이나 주문 관리 지원을 작은 유료 실험으로 검토할 수 있다.\\n실천: 잠재 고객 세 명에게 현재 업무의 불편과 기존 지출을 질문한다. 개발 전 유료 시험 의향을 확인한다.\\n한계: 인터뷰의 긍정적 반응은 실제 결제를 보장하지 않는다. 이는 사업 가설이다.\",\"source\":\"https://www.sba.gov/business-guide/plan-your-business/market-research-competitive-analysis\"},{\"title\":\"우리는 시간이 부족한 것인가, 시간을 잃어버리는 것인가\",\"cat\":\"철학·인생\",\"summary\":\"세네카의 시간에 관한 철학을 일상에 적용한다.\",\"body\":\"세네카는 인생의 짧음에 관하여에서 삶의 길이뿐 아니라 시간을 어떻게 사용하는지에 주목한다.\\n실천: 하루의 시간을 의무, 회복, 스스로 선택한 활동으로 나누어 돌아본다.\\n한계: 철학적 관점이며 실증 연구 결과는 아니다. 휴식이나 생계에 필요한 시간을 낭비로 간주할 필요는 없다.\",\"source\":\"https://en.wikisource.org/wiki/On_the_Shortness_of_Life\"}]"))))
             db.execute("UPDATE lifeos_editions SET articles=%s WHERE day=%s AND articles=%s",(Jsonb(json.loads("[{\"title\":\"목표를 잃어도 삶의 방향을 잃을 필요는 없다\",\"cat\":\"자아·정체성\",\"summary\":\"자율성, 유능감, 관계성을 중심으로 삶의 방향을 재설계한다.\",\"body\":\"01. 목적지가 사라진 아침\\n한 사람이 오랫동안 준비한 목표를 더 이상 추구할 수 없게 되었다고 상상해 보자. 매일 일어나야 할 이유였던 계획이 사라지자, 자유로워지기는커녕 무엇을 해야 할지 알 수 없어진다. 이 가상의 사례에서 사라진 것은 일정표만이 아니다. 자신의 노력에 의미를 부여하던 미래의 이야기도 함께 사라졌다.\\n목표는 삶을 조직하는 강력한 도구다. 그러나 하나의 목표에 정체성 전체를 맡기면 그 목표의 실패가 곧 자신의 실패처럼 느껴질 수 있다. 여기서 필요한 질문은 다음 목적지가 어디인가보다, 나는 어떤 방식으로 살아가고 싶은가에 가깝다.\\n02. 동기를 만드는 세 가지 조건\\nRyan과 Deci의 자기결정성이론은 자율성, 유능감, 관계성을 기본적인 심리 욕구로 설명한다. 자율성은 모든 일을 마음대로 하는 것이 아니라 자신의 행동을 스스로 받아들이는 감각이다. 유능감은 어려운 일을 완벽히 해내는 것보다 환경에 효과적으로 대응하고 있다는 경험에 가깝다. 관계성은 타인과 연결되고 서로에게 의미 있는 존재라는 감각이다.\\n이 관점에서 보면 새로운 목표를 찾기 전에 일상의 조건을 회복하는 것이 도움이 될 수 있다. 스스로 선택한 산책, 조금씩 익숙해지는 기술, 안부를 주고받는 관계는 거대한 성공을 약속하지 않는다. 하지만 삶에 다시 참여할 수 있는 작은 통로가 된다.\\n03. 목표와 가치를 구분하기\\n책을 마흔 권 읽는 것은 목표다. 세상을 더 잘 이해하고 싶다는 마음은 가치다. 특정 직업을 얻는 것은 목표지만, 전문성을 발휘하고 타인에게 기여하는 삶은 가치가 될 수 있다. 목표는 달성하거나 변경할 수 있지만 가치는 여러 행동을 통해 계속 표현할 수 있다.\\n이 구분은 실패를 무조건 긍정적으로 해석하자는 이야기가 아니다. 어떤 목표는 대체하기 어렵고 상실에는 충분한 시간이 필요하다. 다만 하나의 경로가 막혔다고 그 경로를 선택했던 모든 이유까지 사라진 것은 아닐 수 있다.\\n04. 일주일의 작은 실험\\n종이에 최근 중요했던 목표 하나를 적고, 그것이 중요했던 이유를 세 가지로 나누어 보자. 각각의 이유를 다른 행동으로 표현할 수 있는지 생각한다. 예컨대 성장이라는 가치라면 새로운 기술을 20분 연습하는 방법도 있다. 연결이라는 가치라면 가까운 사람과 식사하는 방법도 있다.\\n일주일 동안 매일 하나의 작은 행동을 선택하고, 실행 전후에 자율성·유능감·관계성을 각각 1~5점으로 기록한다. 이 점수는 진단 도구가 아니라 자신의 경험을 관찰하는 개인 기록이다. 일요일에는 가장 높은 점수보다 다시 하고 싶은 행동이 무엇인지 살펴보자.\\n05. 편집자의 질문\\n아무에게도 성과를 증명할 필요가 없다면 지금도 하고 싶은 일은 무엇인가? 그 답은 당장 새로운 인생 목표가 되지 않아도 된다. 방향을 찾는 과정 자체가 삶의 일부이기 때문이다.\\n근거와 한계: 자기결정성이론의 개념을 일상에 적용한 편집적 해석이다. 위 실험의 효과를 해당 논문이 직접 검증한 것은 아니며 심각한 우울이나 상실에 대한 전문적 지원을 대체하지 않는다.\",\"source\":\"https://doi.org/10.1037/0003-066X.55.1.68\"},{\"title\":\"40권을 읽는 사람과 40권을 이해하는 사람\",\"cat\":\"지식·학습\",\"summary\":\"반복 읽기보다 기억에서 꺼내는 연습과 분산 학습을 활용한다.\",\"body\":\"01. 책장을 채우는 것과 머릿속을 채우는 것\\n가상의 두 독자가 같은 책을 읽는다. 한 사람은 밑줄을 긋고 다음 책으로 넘어간다. 다른 사람은 책을 덮은 뒤 저자의 주장을 설명하고, 자신의 경험과 충돌하는 부분을 기록한다. 한 달 뒤 두 사람의 독서량은 같지만 책을 활용하는 방식은 달라질 수 있다.\\n읽는 순간 이해했다고 느끼는 것과 시간이 지나 스스로 설명할 수 있는 것은 다르다. 익숙함을 이해로 착각하기 쉽기 때문이다.\\n02. 기억에서 꺼내는 공부\\nDunlosky 등의 학습기법 검토는 연습 시험과 분산 학습을 활용도가 높은 방법으로 평가했다. 연습 시험은 시험지를 풀어야 한다는 뜻만은 아니다. 책을 보지 않고 핵심 주장을 떠올리는 것도 인출 연습이다. 분산 학습은 한 번에 몰아서 공부하기보다 시간을 두고 다시 접근하는 방식이다.\\n독서에 적용하면 한 장을 읽고 책을 덮어 핵심 내용을 자신의 언어로 설명할 수 있다. 다음 날 다시 떠올리고, 틀린 부분을 원문에서 확인한다. 기억이 흐릿해지는 경험을 실패가 아니라 확인할 지점으로 활용하는 것이다.\\n03. 기억에서 판단으로\\n그러나 기억력이 좋아졌다고 판단력이 자동으로 좋아지는 것은 아니다. 저자의 주장과 근거를 분리하고, 어떤 조건에서는 주장이 성립하지 않을지 질문해야 한다. 자기계발서의 성공 사례가 모든 사람에게 적용되는 법칙인지, 다른 설명은 없는지 따져보는 과정이 필요하다.\\n책마다 하나의 주장, 하나의 반론, 하나의 적용 사례를 남기면 독서 기록이 단순한 줄거리 모음에서 사고의 기록으로 바뀐다.\\n04. 일주일 독서 실험\\n오늘 읽은 부분에서 핵심 질문 세 개를 만든다. 내일 책을 보지 않고 답한다. 사흘 뒤 자신의 일상에 적용할 수 있는 사례 하나를 적고, 일주일 뒤 처음 답과 비교한다. 기억하지 못한 부분은 원문으로 돌아가 확인한다.\\n읽은 페이지 수와 별개로 설명 가능한 개념의 수를 기록해 보자. 소설처럼 감상 자체가 중요한 독서에는 이 방식을 강제할 필요가 없다.\\n05. 편집자의 질문\\n올해 읽은 책 중 지금 자신의 판단을 실제로 바꾼 책은 무엇인가? 그 변화가 어떤 행동에서 드러났는가?\\n근거와 한계: 학습기법 검토를 독서에 응용한 제안이며 특정 독서 기록법의 효과를 직접 입증한 연구는 아니다.\",\"source\":\"https://doi.org/10.1177/1529100612453266\"},{\"title\":\"의지력 대신 행동의 조건을 설계하라\",\"cat\":\"행동·실행\",\"summary\":\"언제 어디서 무엇을 할지 미리 정하는 조건부 실행 계획.\",\"body\":\"01. 결심이 사라지는 순간\\n퇴근 후 운동하겠다고 아침에 결심한 가상의 직장인을 생각해 보자. 저녁에는 피곤하고 식사도 해야 한다. 운동 여부를 다시 결정하는 순간 선택은 쉽게 미뤄진다. 문제는 목표가 없다는 것이 아니라 행동을 시작할 조건이 불명확하다는 데 있을 수 있다.\\n02. 상황과 행동을 연결하다\\n실행 의도 연구는 목표를 특정 상황과 행동의 연결로 구체화하는 방법을 다룬다. 운동을 열심히 하겠다는 목표 대신 집에 도착해 가방을 내려놓으면 운동복으로 갈아입고 10분 걷겠다고 정한다. 상황이 행동의 출발 신호가 되는 것이다.\\n이 방법은 목표를 세우는 일과 실행하는 일을 구분한다. 무엇을 할지 미리 결정해 두면 해당 상황에서 다시 선택해야 하는 부담을 줄일 수 있다.\\n03. 실패할 조건도 설계하기\\n계획은 현실을 반영해야 한다. 야근한 날이나 몸이 아픈 날에도 동일한 운동을 강요하면 계획 자체가 부담이 된다. 비가 오면 실내에서 가볍게 움직이고, 몸이 좋지 않으면 휴식한다는 대안을 마련할 수 있다. 목표를 포기하는 것과 상황에 맞게 조절하는 것은 다르다.\\n환경도 중요하다. 운동복을 눈에 보이는 곳에 두거나 독서할 책을 책상 위에 놓는 것은 실행을 쉽게 만드는 보조 수단이다. 경제적 제약이나 돌봄 부담처럼 개인의 계획만으로 해결하기 어려운 문제도 있다.\\n04. 일곱 번의 기회\\n하나의 행동을 선택하고 만약 X라면 Y를 한다는 문장을 작성한다. 행동은 부담 없이 시작할 수 있는 수준으로 정한다. 일주일 동안 신호가 발생했는지, 행동을 시작했는지, 방해 요인은 무엇이었는지 기록한다. 성공률이 낮다면 자신을 비난하기보다 신호와 행동의 크기를 수정한다.\\n05. 편집자의 질문\\n지금 미루고 있는 일은 의지가 부족해서인가, 시작할 조건이 불분명해서인가?\\n근거와 한계: 실행 의도 연구의 개념을 활용한 개인 실험이며 모든 행동이나 환경에서 효과가 동일하다는 의미는 아니다.\",\"source\":\"https://doi.org/10.1016/S0065-2601(06)38002-1\"},{\"title\":\"첫 번째 고객을 찾고 제품을 만들어라\",\"cat\":\"사업·수익 파이프라인\",\"summary\":\"소상공인의 반복 업무를 해결하는 작은 서비스의 수요부터 검증한다.\",\"body\":\"01. 완성된 제품과 비어 있는 주문서\\n가상의 개발자가 소상공인을 위한 홍보 자동화 서비스를 만든다. 몇 주 동안 기능을 추가하고 화면을 다듬는다. 출시 후 주변 사람들은 좋은 아이디어라고 말하지만 실제 결제는 없다. 제품의 완성도와 고객의 구매 의사가 별개의 문제였던 것이다.\\n02. 고객이 이미 해결하려는 문제\\n미국 중소기업청의 시장조사 안내는 수요, 시장 규모, 경쟁 상황과 가격 등을 검토하도록 권한다. 작은 사업에서도 핵심은 고객이 현재 어떤 문제를 어떻게 해결하고 있는지 파악하는 것이다.\\n카페 운영자에게 AI 홍보물이 필요한지 묻기보다 지난달 홍보물을 몇 번 만들었는지, 얼마나 시간이 들었는지, 외주 비용을 지불했는지 묻는 편이 구체적이다. 이미 시간이나 돈을 쓰고 있는 문제라면 새로운 서비스가 제공할 가치를 비교할 수 있다.\\n03. 기능 대신 거래를 검증하다\\n처음부터 자동화 앱을 만들 필요는 없다. 고객의 허락을 받아 직접 홍보물 몇 장을 제작하고 정해진 가격으로 시험 판매하는 방법도 있다. 이 과정에서 고객이 원하는 결과물과 수정 횟수, 전달 방식, 실제 작업 시간을 관찰할 수 있다.\\n매출만 보지 말고 도구 비용과 작업 시간을 함께 기록한다. 반복 주문이 없거나 수정 요청이 지나치게 많다면 자동화 이전에 서비스 범위를 다시 설계해야 한다.\\n04. 작은 시장 실험\\n잠재 고객 세 명을 만나 현재 해결 방식과 불편을 듣는다. 공통 문제가 확인되면 제공 범위와 가격을 명시한 작은 시험 서비스를 제안한다. 실제 결제 여부와 작업 시간, 재구매 의향을 기록한다. 고객 정보와 사진은 동의 없이 활용하지 않는다.\\n05. 편집자의 질문\\n내가 만들고 싶은 제품과 고객이 돈을 내고 해결하고 싶은 문제는 얼마나 겹치는가?\\n근거와 한계: 중소기업청의 시장조사 원칙을 소규모 서비스에 적용한 가설이다. 세 명의 인터뷰만으로 시장 전체를 대표하거나 수익성을 보장할 수 없다.\",\"source\":\"https://www.sba.gov/business-guide/plan-your-business/market-research-competitive-analysis\"},{\"title\":\"우리는 시간이 부족한 것인가, 시간을 잃어버리는 것인가\",\"cat\":\"철학·인생\",\"summary\":\"세네카의 시간에 관한 철학을 일상에 적용한다.\",\"body\":\"01. 바쁜 하루가 남기는 것\\n가상의 직장인이 하루를 마치고 침대에 눕는다. 업무와 이동, 식사, 휴대전화 사용으로 하루가 가득 찼지만 자신이 무엇을 선택하며 살았는지는 선명하지 않다. 바쁜 하루와 충실한 하루는 같은 말일까?\\n02. 세네카가 던진 질문\\n세네카의 인생의 짧음에 관하여는 삶의 길이뿐 아니라 주어진 시간을 어떻게 사용하는가를 문제 삼는다. 그의 논의는 로마 시대의 철학적 성찰이며 현대인의 시간 사용에 관한 실증 연구는 아니다. 그럼에도 타인의 요구와 자신의 선택 사이에서 시간을 돌아보게 한다.\\n시간을 아낀다는 말은 흔히 더 많은 일을 처리한다는 의미로 쓰인다. 그러나 세네카의 관점에서 생각하면 무엇을 위해 시간을 사용하는지 먼저 물을 수 있다. 효율적으로 처리한 일이 자신의 가치와 무관하다면 효율성만으로 충실함을 설명하기 어렵다.\\n03. 휴식은 낭비가 아니다\\n이 철학을 생산성 경쟁으로 바꾸는 것은 경계할 필요가 있다. 수면, 휴식, 생계를 위한 노동, 가족 돌봄은 단순히 없애야 할 시간이 아니다. 자신의 선택이 제한된 사람에게 모든 시간의 책임을 돌리는 것도 부당하다.\\n중요한 것은 모든 순간을 유익하게 만드는 일이 아니라 자신이 선택할 수 있는 영역을 발견하는 것이다. 아무 목적 없이 바다를 바라보는 시간도 스스로 원하고 회복에 도움이 된다면 의미 있는 시간이 될 수 있다.\\n04. 시간의 결산\\n하루를 의무, 회복, 관계, 자발적 활동으로 나누어 기록한다. 어느 영역이 부족했는지 살펴보고 다음 날 15분을 자신이 선택한 활동에 배정한다. 일주일 뒤 그 시간이 삶에 어떤 경험을 더했는지 돌아본다. 분 단위로 완벽하게 관리할 필요는 없다.\\n05. 편집자의 질문\\n오늘의 시간을 다시 살아도 같은 선택을 할 것인가? 바꾸고 싶은 부분이 있다면 현실적으로 바꿀 수 있는 가장 작은 단위는 무엇인가?\\n근거와 한계: 세네카의 철학에 대한 현대적 편집 해석이다. 시간 기록 실험은 철학적 성찰을 돕기 위한 제안이지 검증된 치료나 생산성 처방이 아니다.\",\"source\":\"https://en.wikisource.org/wiki/On_the_Shortness_of_Life\"}]")),'2026-12-12',Jsonb(json.loads("[{\"title\":\"목표를 잃어도 삶의 방향을 잃을 필요는 없다\",\"cat\":\"자아·정체성\",\"summary\":\"자율성, 유능감, 관계성을 중심으로 삶의 방향을 재설계한다.\",\"body\":\"자기결정성이론은 자율성, 유능감, 관계성을 기본 심리 욕구로 설명한다. 특정 목표를 달성하는 것과 자신이 가치 있게 여기는 삶을 사는 것은 구분할 필요가 있다.\\n실천: 이번 주 스스로 선택할 행동, 성장시킬 능력, 돌볼 관계를 하나씩 정해 보자.\\n한계: 이 이론만으로 개인의 상실이나 심리적 어려움을 모두 설명할 수는 없다.\",\"source\":\"https://doi.org/10.1037/0003-066X.55.1.68\"},{\"title\":\"40권을 읽는 사람과 40권을 이해하는 사람\",\"cat\":\"지식·학습\",\"summary\":\"반복 읽기보다 기억에서 꺼내는 연습과 분산 학습을 활용한다.\",\"body\":\"Dunlosky 등의 학습기법 검토는 연습 시험과 분산 학습의 활용도를 높게 평가했다. 책을 덮고 핵심 내용을 자신의 말로 설명하는 습관을 만들어 보자.\\n실천: 독서 직후 세 가지 핵심을 기록하고 다음 날 책을 보지 않고 회상한다.\\n한계: 기억력 향상이 반드시 깊은 이해나 판단력 향상을 보장하지는 않는다.\",\"source\":\"https://doi.org/10.1177/1529100612453266\"},{\"title\":\"의지력 대신 행동의 조건을 설계하라\",\"cat\":\"행동·실행\",\"summary\":\"언제 어디서 무엇을 할지 미리 정하는 조건부 실행 계획.\",\"body\":\"실행 의도는 특정 상황과 행동을 연결하는 계획이다. 막연하게 운동하겠다고 결심하는 대신 퇴근 후 운동복으로 갈아입으면 10분 걷겠다고 정하는 방식이다.\\n실천: 오늘 한 가지 행동을 만약 X라면 Y를 한다는 문장으로 작성한다.\\n한계: 환경적 제약이나 지나치게 어려운 목표까지 해결하는 것은 아니다.\",\"source\":\"https://doi.org/10.1016/S0065-2601(06)38002-1\"},{\"title\":\"첫 번째 고객을 찾고 제품을 만들어라\",\"cat\":\"사업·수익 파이프라인\",\"summary\":\"소상공인의 반복 업무를 해결하는 작은 서비스의 수요부터 검증한다.\",\"body\":\"시장조사와 경쟁 분석은 사업 아이디어의 수요와 대안을 파악하는 출발점이다. AI를 활용한 카페 홍보물 제작이나 주문 관리 지원을 작은 유료 실험으로 검토할 수 있다.\\n실천: 잠재 고객 세 명에게 현재 업무의 불편과 기존 지출을 질문한다. 개발 전 유료 시험 의향을 확인한다.\\n한계: 인터뷰의 긍정적 반응은 실제 결제를 보장하지 않는다. 이는 사업 가설이다.\",\"source\":\"https://www.sba.gov/business-guide/plan-your-business/market-research-competitive-analysis\"},{\"title\":\"우리는 시간이 부족한 것인가, 시간을 잃어버리는 것인가\",\"cat\":\"철학·인생\",\"summary\":\"세네카의 시간에 관한 철학을 일상에 적용한다.\",\"body\":\"세네카는 인생의 짧음에 관하여에서 삶의 길이뿐 아니라 시간을 어떻게 사용하는지에 주목한다.\\n실천: 하루의 시간을 의무, 회복, 스스로 선택한 활동으로 나누어 돌아본다.\\n한계: 철학적 관점이며 실증 연구 결과는 아니다. 휴식이나 생계에 필요한 시간을 낭비로 간주할 필요는 없다.\",\"source\":\"https://en.wikisource.org/wiki/On_the_Shortness_of_Life\"}]"))))
             # Import reviewed editions shipped with the deployment.
-            from pathlib import Path
-            for path in sorted((Path(__file__).parent/'editions').glob('*.json')):
+            for path in sorted(EDITION_DIR.glob('*.json')):
                 try:
                     issue=json.loads(path.read_text(encoding='utf-8'))
-                    day=issue['day']; articles=issue['articles']
-                    datetime.strptime(day,'%Y-%m-%d')
-                    cats=('자아·정체성','사고·인지','행동·실행','경제·투자','지식·학습','철학·인생','인간관계','감정·내면','시간·생산성','건강·생활','사업·수익 파이프라인','기술·혁신')
-                    if not isinstance(articles,list) or not 1<=len(articles)<=7:continue
-                    if not all(isinstance(a,dict) and all(isinstance(a.get(k),str) and 0<len(a[k])<=12000 for k in ('title','cat','summary','body','source')) and a['cat'] in cats and re.match(r'^https?://',a['source'],re.I) for a in articles):continue
-                    with db.transaction():
-                        db.execute("INSERT INTO lifeos_editions(day,articles) VALUES (%s,%s) ON CONFLICT DO NOTHING",(day,Jsonb(articles)))
-                except Exception:
-                    app.logger.warning('Edition import skipped')
+                    day, articles = validate_edition(issue)
+                    if path.stem != day:
+                        raise ValueError("날짜와 파일명 불일치")
+                except (ValueError,OSError) as exc:
+                    app.logger.warning("Edition skipped %s (%s)",path.name,exc)
+                    continue
+                with db.transaction():
+                    db.execute("INSERT INTO lifeos_editions(day,articles) VALUES (%s,%s) ON CONFLICT DO NOTHING",(day,Jsonb(articles)))
             if request.method=='GET':
                 return jsonify(editions=[{'day':str(day),'articles':articles} for day,articles in db.execute("SELECT day,articles FROM lifeos_editions ORDER BY day DESC LIMIT 30").fetchall()])
             if request.headers.get('Origin') and request.headers['Origin']!='https://deepchannel.onrender.com':
                 return jsonify(error='Origin rejected'),403
             p=request.get_json(silent=True)
-            if not isinstance(p,dict):return jsonify(error='Invalid payload'),400
-            day=p.get('day'); articles=p.get('articles')
-            try: datetime.strptime(day,'%Y-%m-%d')
-            except (ValueError,TypeError):return jsonify(error='날짜 오류'),400
-            if not isinstance(articles,list) or not 1<=len(articles)<=7:return jsonify(error='기사 1~7개 필요'),400
-            cats=('자아·정체성','사고·인지','행동·실행','경제·투자','지식·학습','철학·인생','인간관계','감정·내면','시간·생산성','건강·생활','사업·수익 파이프라인','기술·혁신')
-            for a in articles:
-                if not isinstance(a,dict) or not all(isinstance(a.get(k),str) and 0<len(a[k])<=12000 for k in ('title','cat','summary','body','source')) or a['cat'] not in cats or not re.match(r'^https?://',a['source'],re.I):
-                    return jsonify(error='기사 필드 또는 출처 오류'),400
+            try:
+                day, articles = validate_edition(p)
+            except ValueError as exc:
+                return jsonify(error=str(exc)),400
             result=db.execute("INSERT INTO lifeos_editions(day,articles) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING day",(day,Jsonb(articles))).fetchone()
             if not result:return jsonify(error='이미 발행된 날짜입니다.'),409
             return jsonify(ok=True)
