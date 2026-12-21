@@ -17,8 +17,10 @@ and result ? 'evidence_brief' order by id desc limit 1"""
 LESSONS="""select m.lesson from editorial_memory m
 join editorial_cycles c on c.id=(m.evidence->>0)::int
 where m.scope=%s and c.id<%s and c.status='completed' and c.result->>'passed'='true'
+and (not (c.result ? 'exam_version') or c.result->>'lesson_gate'='approved')
 and jsonb_array_length(m.evidence)=1 and m.state in ('candidate','verified')
-and not exists(select from jsonb_array_elements(c.result->'sources') s where s->>'url'=%s)
+and not exists(select from jsonb_array_elements(c.result->'sources') s where rtrim(regexp_replace(lower(btrim(s->>'url')), '^(https?://(dx[.])?doi[.]org/|doi: *)', ''),'/')
+    = rtrim(regexp_replace(lower(btrim(%s)), '^(https?://(dx[.])?doi[.]org/|doi: *)', ''),'/'))
 order by c.id,m.id"""
 
 def growth(rows):
@@ -34,7 +36,7 @@ def growth(rows):
         for cid,_,passed,m,audits in part:
             tokens=[(m or {}).get(k+'_tokens') for k in
                     ('openai_input','openai_output','claude_input','claude_output')]
-            if all(type(x)==int and x>0 for x in tokens):
+            if not (m or {}).get('usage_incomplete') and all(type(x)==int and x>0 for x in tokens):
                 costs.append((sum(tokens),passed))
             for n,a in enumerate(audits,2):
                 changes.append([cid,a.get("round",n),*[len(a.get('new_on_'+k,[])) for k in
@@ -69,6 +71,8 @@ def advance(t):
         r['article']=dict(title=d['title'],summary=d['summary'],source=d['source'],
                           cat=t['cat'],body=engine.compose_body(d))
         r['writing']=u
+        r['applied_lessons']=d.get('applied_lessons',[])
+        r['lesson_report']=engine.lesson_report(t['arms'][arm],r['applied_lessons'])
     else:
         if t['judge']!=os.getenv('ANTHROPIC_REVIEW_MODEL','claude-sonnet-5-5'):
             raise ValueError('judge changed')
@@ -138,20 +142,23 @@ and result ? 'evidence_brief' and id<306 order by id desc limit 25"""
 POOL="""select m.id,m.lesson,m.scope,m.state from editorial_memory m
 join editorial_cycles c on c.id=(m.evidence->>0)::int
 where m.scope=%s and c.id<%s and c.status='completed' and c.result->>'passed'='true'
+and (not (c.result ? 'exam_version') or c.result->>'lesson_gate'='approved')
 and jsonb_array_length(m.evidence)=1 and m.state in ('candidate','verified')
-and not exists(select from jsonb_array_elements(c.result->'sources') s where lower(s->>'url')=lower(%s))
+and not exists(select from jsonb_array_elements(c.result->'sources') s where rtrim(regexp_replace(lower(btrim(s->>'url')), '^(https?://(dx[.])?doi[.]org/|doi: *)', ''),'/')
+    = rtrim(regexp_replace(lower(btrim(%s)), '^(https?://(dx[.])?doi[.]org/|doi: *)', ''),'/'))
 order by c.id,m.id"""
 
 def make_panel(db):
     trials=[]
     seen=set()
     for cid,cat,query,refs,brief in db.execute(PAPERS):
-        url=refs[0]['url'].lower()
+        url=engine.paper_key(refs[0].get('url'))
+        if not url:continue
         if url in seen:continue
         pool=db.execute(POOL,(cat,cid,url)).fetchall()
         lessons=list(dict.fromkeys(x[1] for x in pool))
         if len(lessons)<6:continue
-        ranked,_=engine.rank_lessons(pool,engine.fact_checks(brief),{})
+        ranked,_=engine.rank_lessons(pool,engine.fact_checks(brief),{},diverse=True)
         risk=[x[1] for x in ranked[:3]]
         if len(risk)<3 or set(risk) in (set(lessons[:3]),set(lessons[-3:])):continue
         arms={'없음':[],'초기':lessons[:3],'최근':lessons[-3:],'위험 기반':risk}
