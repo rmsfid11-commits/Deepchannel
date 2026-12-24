@@ -13,7 +13,7 @@ def auth():
     reader=bool(a and reader_password and hmac.compare_digest((a.username or '').encode(),b'reader') and hmac.compare_digest((a.password or '').encode(),reader_password.encode()))
     if not admin and not reader:
         return Response('Login required',401,{'WWW-Authenticate':'Basic realm="DeepChannel"'})
-    if reader and not admin and not (request.method in ('GET','HEAD') and (request.path in ('/','/week','/editions','/session-role') or re.fullmatch(r'/article-image/\\d{4}-\\d{2}-\\d{2}/\\d+',request.path))):
+    if reader and not admin and not (request.method in ('GET','HEAD') and (request.path in ('/','/week','/week/ten','/editions','/session-role') or re.fullmatch(r'/article-image/\\d{4}-\\d{2}-\\d{2}/\\d+',request.path))):
         return jsonify(error='관리자 전용 기능입니다.'),403
     from flask import g
     g.lifeos_role='admin' if admin else 'reader'
@@ -23,6 +23,8 @@ def api(resource,**params):
     with urllib.request.urlopen('https://www.googleapis.com/youtube/v3/'+resource+'?'+urllib.parse.urlencode(params),timeout=20) as r:return json.load(r)
 @app.get('/')
 def home():return app.send_static_file('index.html')
+@app.get('/week/ten')
+def magazine_ten():return app.send_static_file('ten.html')
 @app.get('/week')
 def magazine_week():return app.send_static_file('week.html')
 @app.after_request
