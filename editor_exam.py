@@ -21,7 +21,7 @@ def init(db):
 def fingerprint():
     root=Path(__file__).parent
     h=hashlib.sha256()
-    for filename in ('editor_engine.py','editor_memory.py','editor_fulltext.py','editor_queue.py','editor_exam.py'):
+    for filename in ('editor_engine.py','editorial_flow.py','editor_memory.py','editor_fulltext.py','editor_queue.py','editor_exam.py'):
         h.update((root/filename).read_bytes())
     for name in ('EDITOR_WRITER_MODEL','EDITOR_REVIEW_MODEL','ANTHROPIC_REVIEW_MODEL'):
         h.update((name+'='+os.getenv(name,'')).encode())

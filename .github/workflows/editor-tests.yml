@@ -18,3 +18,5 @@ jobs:
         run: python -m compileall -q editor_engine.py editor_fulltext.py editor_queue.py tests
       - name: Run regression tests
         run: python -m unittest discover -s tests -p 'test_editor_quality.py' -v
+      - name: Check magazine writing and review context
+        run: python -m unittest test_editorial_flow -v
